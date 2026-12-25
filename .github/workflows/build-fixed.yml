@@ -1,0 +1,59 @@
+# SimpMusic Fix: a personal build of SimpMusic (GPL-3.0, github.com/maxrave-dev/SimpMusic).
+# Change from the original: playback requests carry the signed-in account
+# (maxrave-dev/core pull request #60, commits 1-4), so songs play on a VPN
+# that YouTube bot-checks. Installs beside the original as com.maxrave.simpmusic.dev.
+name: Build SimpMusic Fix
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Apply the signed-in playback fix to core
+        working-directory: core
+        env:
+          GIT_AUTHOR_NAME: build
+          GIT_AUTHOR_EMAIL: build@localhost
+          GIT_COMMITTER_NAME: build
+          GIT_COMMITTER_EMAIL: build@localhost
+        run: |
+          git fetch origin pull/60/head
+          for c in f475745236941c08d0d3b0a856497dfd37017306 \
+                   76d6b0a2b271c0a94243f0df57ddd858eedcb9bf \
+                   6b1dbf633ae3e2895c536ba346e28fe566c316c5 \
+                   8c8b3009f74a8727428cf820e2a56f874b9dd234; do
+            if ! git cherry-pick "$c"; then
+              f=$(git diff --name-only --diff-filter=U)
+              sed -i '/^<<<<<<< /d;/^=======$/d;/^>>>>>>> /d' $f
+              git add $f
+              git -c core.editor=true cherry-pick --continue
+            fi
+          done
+          git log --oneline -5
+
+      - name: Name the app and build for arm64 only
+        run: |
+          sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">SimpMusic Fix</string>|' androidApp/src/debug/res/values/app_name.xml
+          sed -i '/abiFilters.add("x86_64")/d;/abiFilters.add("armeabi-v7a")/d' androidApp/build.gradle.kts
+          printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
+
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 21
+          distribution: microsoft
+          cache: gradle
+
+      - name: Build
+        run: |
+          ./gradlew exportLibraryDefinitions
+          ./gradlew androidApp:assembleDebug
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SimpMusic-Fix
+          path: androidApp/build/outputs/apk/debug/*.apk
