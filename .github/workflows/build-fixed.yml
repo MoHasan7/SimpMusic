@@ -66,6 +66,10 @@ jobs:
         run: |
           sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">SimpMusic Fix</string>|' androidApp/src/debug/res/values/app_name.xml
           sed -i '/abiFilters.add("x86_64")/d;/abiFilters.add("armeabi-v7a")/d' androidApp/build.gradle.kts
+          # Every build gets a higher versionCode than the last (100000 + this workflow's run number),
+          # so Android installs it over the previous one as an update.
+          sed -i "s|^version-code = \".*\"|version-code = \"$((100000 + GITHUB_RUN_NUMBER))\"|" gradle/libs.versions.toml
+          grep -n "^version-code" gradle/libs.versions.toml
           printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
 
       - uses: actions/setup-java@v5

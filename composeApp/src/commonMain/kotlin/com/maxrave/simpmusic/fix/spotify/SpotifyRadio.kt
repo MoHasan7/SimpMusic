@@ -78,7 +78,7 @@ object SpotifyRadio : KoinComponent {
         FixRadioHook.provider = { videoId -> radioFor(videoId) }
     }
 
-    private class SpotifyTrack(
+    internal class SpotifyTrack(
         val id: String,
         val name: String,
         val artists: List<String>,
@@ -128,7 +128,7 @@ object SpotifyRadio : KoinComponent {
         return mapped
     }
 
-    private suspend fun spotifyGet(
+    internal suspend fun spotifyGet(
         url: String,
         tokens: SpotifyFixTokens,
         params: Map<String, String> = emptyMap(),

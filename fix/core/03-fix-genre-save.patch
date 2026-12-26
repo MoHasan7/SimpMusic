@@ -1,0 +1,35 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+index 148f1e3..fbee9d8 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+@@ -111,6 +111,13 @@ internal class SongRepositoryImpl(
+ 
+     override suspend fun lookUpGenres(videoId: String): Boolean = genreFetcher.lookUp(videoId) != null
+ 
++    override suspend fun saveFixGenres(
++        videoId: String,
++        genres: List<SongGenre>,
++    ) {
++        localDataSource.updateSongGenres(videoId, genres)
++    }
++
+     // One genre seed through the Radio builder's own id builder, so the 13-character `z` rule holds
+     // ("RDATG0k0r0n7E", Electro house, is exactly 13 characters).
+     override fun genreRadioId(genre: SongGenre): String? = RadioBuilderParser.radioId(listOf("RDAT" + genre.id), emptyList())
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
+index 7cb6c0c..07aa976 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
+@@ -134,6 +134,12 @@ interface SongRepository {
+      */
+     suspend fun lookUpGenres(videoId: String): Boolean
+ 
++    /** SimpMusic Fix: stores genres found elsewhere (Spotify, MusicBrainz, Deezer, AI) on the song's row. */
++    suspend fun saveFixGenres(
++        videoId: String,
++        genres: List<SongGenre>,
++    )
++
+     /** The `RDAT…` radio id of one genre, built the way the Radio builder builds it. */
+     fun genreRadioId(genre: SongGenre): String?
+ 

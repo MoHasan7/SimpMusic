@@ -64,10 +64,19 @@ fun GenreSongsScreen(
         TopAppBar(
             title = {
                 val selected = state.genres.find { it.genre.id == state.selectedId }?.genre
-                Text(
-                    text = selected?.let { GenreColors.hashtag(it.label) } ?: "Genre tags",
-                    style = typo().titleMedium,
-                )
+                Column {
+                    Text(
+                        text = selected?.let { GenreColors.hashtag(it.label) } ?: "Genre tags",
+                        style = typo().titleMedium,
+                    )
+                    selected?.let {
+                        Text(
+                            text = "source: ${GenreFallback.sourceOf(it)}",
+                            style = typo().bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             },
             navigationIcon = {
                 Box(Modifier.padding(horizontal = 5.dp)) {

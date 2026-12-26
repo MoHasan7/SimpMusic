@@ -121,13 +121,17 @@ class GenreSongsViewModel(
     fun fillMissing() {
         if (_state.value.filling != null) return
         viewModelScope.launch {
-            val missing = all.filter { it.genres == null }.take(FILL_LIMIT)
+            val missing = all.filter { it.genres.isNullOrEmpty() }.take(FILL_LIMIT)
             Logger.i(GENRE_TAG, "filling genres for ${missing.size} songs")
             var left = missing.size
             var ok = 0
             _state.update { it.copy(filling = left) }
             for (song in missing) {
-                if (runCatching { songRepository.lookUpGenres(song.videoId) }.getOrDefault(false)) ok++
+                var found = runCatching { songRepository.lookUpGenres(song.videoId) }.getOrDefault(false)
+                if (runCatching { songRepository.getSongGenres(song.videoId).first() }.getOrNull().isNullOrEmpty()) {
+                    found = runCatching { GenreFallback.fill(song.videoId) }.getOrDefault(false)
+                }
+                if (found) ok++
                 left--
                 _state.update { it.copy(filling = left) }
             }

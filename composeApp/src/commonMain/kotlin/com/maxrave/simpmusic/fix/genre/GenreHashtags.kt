@@ -31,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.maxrave.domain.data.model.genre.SongGenre
 import com.maxrave.domain.repository.SongRepository
 import com.maxrave.logger.Logger
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import org.koin.compose.koinInject
 
@@ -75,11 +76,21 @@ fun NowPlayingGenreHashtags(
         videoId?.takeIf { it.isNotBlank() }?.let { songRepository.getSongGenres(it) } ?: flowOf(null)
     }.collectAsState(null)
     var failed by remember(videoId) { mutableStateOf(false) }
+    // null: not tried yet, true: looking in Spotify/MusicBrainz/Deezer, false: done.
+    var searching by remember(videoId) { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(videoId) {
         if (videoId.isNullOrBlank()) return@LaunchedEffect
         val ok = runCatching { songRepository.lookUpGenres(videoId) }.getOrDefault(false)
         failed = !ok
         if (!ok) Logger.w(GENRE_TAG, "lookup for $videoId gave nothing (no song row yet, offline, or YouTube refused)")
+        val stored = runCatching { songRepository.getSongGenres(videoId).first() }.getOrNull()
+        if (stored.isNullOrEmpty()) {
+            Logger.i(GENRE_TAG, "YouTube has no genres for $videoId; asking Spotify, MusicBrainz, Deezer")
+            searching = true
+            runCatching { GenreFallback.fill(videoId) }
+                .onFailure { Logger.w(GENRE_TAG, "fallback failed: ${it::class.simpleName}: ${it.message}") }
+            searching = false
+        }
     }
     LaunchedEffect(videoId, genres) {
         genres?.let { Logger.i(GENRE_TAG, "$videoId has ${it.size} genres") }
@@ -95,11 +106,15 @@ fun NowPlayingGenreHashtags(
                 shown.forEach { genre -> GenreHashtagChip(genre, onClick = { onOpenGenre(genre) }) }
             }
 
-            shown != null -> {
-                Text("No genre tags from YouTube for this song", color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+            searching == true -> {
+                Text("Looking for genre tags…", color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
             }
 
-            failed -> {
+            shown != null && searching == false -> {
+                Text("No genre tags found for this song", color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
+            }
+
+            failed && searching == false -> {
                 Text("Genre tags unavailable right now", color = Color.White.copy(alpha = 0.5f), fontSize = 11.sp)
             }
 
