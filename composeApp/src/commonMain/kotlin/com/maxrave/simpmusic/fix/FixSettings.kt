@@ -53,7 +53,9 @@ fun FixSettingsGroup(navController: NavController) {
                     spotifySignedIn -> "Spotify: next songs come from Spotify's radio, matched to YouTube Music"
                     else -> "Spotify, but you are not signed in to Spotify, so YouTube Music is used"
                 },
+            badge = { NewBadgeFor(FixNew.RECOMMENDATIONS) },
             onClick = {
+                FixNew.markSeen(FixNew.RECOMMENDATIONS)
                 scope.launch {
                     val next =
                         if (spotifyReco) com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE else com.maxrave.simpmusic.fix.spotify.RECO_SPOTIFY
@@ -70,6 +72,7 @@ fun FixSettingsGroup(navController: NavController) {
                         islandOn && !canDraw -> "Needs \"Display over other apps\". Tap here to allow it"
                         else -> "A pill around the camera with the song playing, while SimpMusic is in the background"
                     },
+                badge = { NewBadgeFor(FixNew.ISLAND) },
                 onClick =
                     if (islandOn && !canDraw) {
                         { IslandSupport.requestOverlayPermission() }
@@ -78,6 +81,7 @@ fun FixSettingsGroup(navController: NavController) {
                     },
                 switch = (
                     islandOn to { on: Boolean ->
+                        FixNew.markSeen(FixNew.ISLAND)
                         scope.launch {
                             dataStore.putString(ISLAND_PREF_KEY, if (on) "TRUE" else "FALSE")
                             Logger.i("Fix/Island", "setting turned ${if (on) "on" else "off"}, overlay granted=${IslandSupport.canDrawOverlays()}")

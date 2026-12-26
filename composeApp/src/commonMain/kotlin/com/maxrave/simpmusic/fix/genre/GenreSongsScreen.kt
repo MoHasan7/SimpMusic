@@ -58,6 +58,7 @@ fun GenreSongsScreen(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val onSurface = MaterialTheme.colorScheme.onSurface
     LaunchedEffect(genreId) { viewModel.start(genreId) }
+    LaunchedEffect(Unit) { com.maxrave.simpmusic.fix.FixNew.markSeen(com.maxrave.simpmusic.fix.FixNew.GENRES) }
 
     Column(Modifier.fillMaxSize()) {
         TopAppBar(

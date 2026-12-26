@@ -87,6 +87,7 @@ fun SpotifyWrappedScreen(
     viewModel: SpotifyWrappedViewModel = koinViewModel(),
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    LaunchedEffect(Unit) { com.maxrave.simpmusic.fix.FixNew.markSeen(com.maxrave.simpmusic.fix.FixNew.WRAPPED) }
     DisposableEffect(Unit) {
         hideNavBar()
         onDispose { showNavBar() }

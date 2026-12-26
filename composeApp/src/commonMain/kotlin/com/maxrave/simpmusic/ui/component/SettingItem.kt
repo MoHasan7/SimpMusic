@@ -71,6 +71,8 @@ fun SettingItem(
     // One choice of a list shown on the page itself (Media quality): a radio at the end, picked with
     // [onClick]. A choice may have no subtitle; only such rows drop the subtitle line.
     selected: Boolean? = null,
+    // SimpMusic Fix: drawn after the title, e.g. a NEW pill.
+    badge: (@Composable () -> Unit)? = null,
 ) {
     // While Settings is searched, a row that answers nothing typed is not drawn at all; a group left
     // with no rows then folds itself away (SettingGroup).
@@ -133,11 +135,23 @@ fun SettingItem(
                 modifier = Modifier.weight(1f),
                 horizontalAlignment = Alignment.Start,
             ) {
-                Text(
-                    text = title,
-                    style = typo().labelMedium,
-                    color = if (isEnable) MaterialTheme.colorScheme.onSurface else disabledContentColor,
-                )
+                if (badge == null) {
+                    Text(
+                        text = title,
+                        style = typo().labelMedium,
+                        color = if (isEnable) MaterialTheme.colorScheme.onSurface else disabledContentColor,
+                    )
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = title,
+                            style = typo().labelMedium,
+                            color = if (isEnable) MaterialTheme.colorScheme.onSurface else disabledContentColor,
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        badge()
+                    }
+                }
                 if (selected == null || subtitle.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Text(

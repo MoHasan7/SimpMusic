@@ -7,6 +7,7 @@ package com.maxrave.simpmusic.fix.spotify
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -25,15 +26,23 @@ fun SpotifyWrappedEntryCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    EntryCard(
-        title = "Spotify Wrapped",
-        subtitle = "Your real Wrapped, straight from Spotify",
-        discIcon = SimpIcons.PlayArrow,
-        onClick = onClick,
-        modifier = modifier,
-    ) {
-        Box(Modifier.fillMaxSize().background(Color(0xFF1ED760)), contentAlignment = Alignment.Center) {
-            Icon(SimpIcons.GraphicEq, contentDescription = null, tint = Color.Black, modifier = Modifier.size(28.dp))
+    Box(modifier) {
+        EntryCard(
+            title = "Spotify Wrapped",
+            subtitle = "Your real Wrapped, straight from Spotify",
+            discIcon = SimpIcons.PlayArrow,
+            onClick = {
+                com.maxrave.simpmusic.fix.FixNew.markSeen(com.maxrave.simpmusic.fix.FixNew.WRAPPED)
+                onClick()
+            },
+        ) {
+            Box(Modifier.fillMaxSize().background(Color(0xFF1ED760)), contentAlignment = Alignment.Center) {
+                Icon(SimpIcons.GraphicEq, contentDescription = null, tint = Color.Black, modifier = Modifier.size(28.dp))
+            }
         }
+        com.maxrave.simpmusic.fix.NewBadgeFor(
+            com.maxrave.simpmusic.fix.FixNew.WRAPPED,
+            Modifier.align(Alignment.TopEnd).padding(top = 8.dp, end = 10.dp),
+        )
     }
 }

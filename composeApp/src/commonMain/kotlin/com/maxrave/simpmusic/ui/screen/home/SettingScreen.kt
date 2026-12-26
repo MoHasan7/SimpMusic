@@ -2176,8 +2176,10 @@ fun SettingScreen(
                         title = "Genre tags",
                         subtitle = "Browse and filter your songs by #genre",
                         onClick = {
+                            com.maxrave.simpmusic.fix.FixNew.markSeen(com.maxrave.simpmusic.fix.FixNew.GENRES)
                             navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination())
                         },
+                        badge = { com.maxrave.simpmusic.fix.NewBadgeFor(com.maxrave.simpmusic.fix.FixNew.GENRES) },
                     )
                     SettingItem(
                         title = stringResource(Res.string.local_tracking_title),
@@ -2572,8 +2574,10 @@ fun SettingScreen(
                             },
                         isEnable = spotifyLoggedIn,
                         onClick = {
+                            com.maxrave.simpmusic.fix.FixNew.markSeen(com.maxrave.simpmusic.fix.FixNew.WRAPPED)
                             navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.SpotifyWrappedDestination)
                         },
+                        badge = { com.maxrave.simpmusic.fix.NewBadgeFor(com.maxrave.simpmusic.fix.FixNew.WRAPPED) },
                     )
                     SettingItem(
                         title = stringResource(Res.string.enable_spotify_lyrics),
