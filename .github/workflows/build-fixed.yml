@@ -47,7 +47,8 @@ jobs:
         working-directory: core
         run: |
           shopt -s nullglob
-          for p in $(ls ../fix/core/*.patch 2>/dev/null | sort); do
+          # Globs expand in sorted order, so 01-, 02-, ... apply in turn.
+          for p in ../fix/core/*.patch; do
             echo "Applying $p"
             git apply --whitespace=nowarn "$p"
           done

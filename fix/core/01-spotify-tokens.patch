@@ -1,0 +1,94 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
+index 9c473a4..56f5eca 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
+@@ -41,6 +41,7 @@ import com.maxrave.domain.data.model.metadata.lyricsContentId
+ import com.maxrave.domain.extension.now
+ import com.maxrave.domain.manager.DataStoreManager
+ import com.maxrave.domain.repository.LyricsCanvasRepository
++import com.maxrave.domain.repository.SpotifyFixTokens
+ import com.maxrave.domain.utils.Resource
+ import com.maxrave.domain.utils.connectArtists
+ import com.maxrave.domain.utils.toListName
+@@ -173,6 +174,50 @@ internal class LyricsCanvasRepositoryImpl(
+             }
+         }.flowOn(Dispatchers.IO)
+ 
++    override suspend fun getFreshSpotifyTokens(
++        dataStoreManager: DataStoreManager,
++        forceRefresh: Boolean,
++    ): Result<SpotifyFixTokens> =
++        withContext(Dispatchers.IO) {
++            runCatching {
++                val spdc = dataStoreManager.spdc.first()
++                if (spdc.isEmpty()) error("Not signed in to Spotify")
++                val nowMs = Clock.System.now().toEpochMilliseconds()
++                var personal = dataStoreManager.spotifyPersonalToken.first()
++                var client = dataStoreManager.spotifyClientToken.first()
++                val personalExpires = dataStoreManager.spotifyPersonalTokenExpires.first()
++                val clientExpires = dataStoreManager.spotifyClientTokenExpires.first()
++                var refreshed = false
++                // A minute of margin, so a token does not run out between here and the request.
++                if (forceRefresh || client.isEmpty() || clientExpires == 0L || clientExpires <= nowMs + 60_000L) {
++                    val response =
++                        spotify.getClientToken().getOrElse {
++                            throw IllegalStateException("Spotify client token refresh failed: ${it.message}", it)
++                        }
++                    client = response.grantedToken.token
++                    dataStoreManager.setSpotifyClientToken(client)
++                    dataStoreManager.setSpotifyClientTokenExpires(
++                        (response.grantedToken.expiresAfterSeconds * 1000L) + Clock.System.now().toEpochMilliseconds(),
++                    )
++                    refreshed = true
++                    Logger.i("Fix/Spotify", "client token refreshed")
++                }
++                if (forceRefresh || personal.isEmpty() || personalExpires == 0L || personalExpires <= nowMs + 60_000L) {
++                    val response =
++                        spotify.getPersonalTokenWithTotp(spdc).getOrElse {
++                            throw IllegalStateException("Spotify web token refresh failed: ${it.message}", it)
++                        }
++                    personal = response.accessToken
++                    dataStoreManager.setSpotifyPersonalToken(personal)
++                    dataStoreManager.setSpotifyPersonalTokenExpires(response.accessTokenExpirationTimestampMs)
++                    refreshed = true
++                    Logger.i("Fix/Spotify", "web token refreshed")
++                }
++                if (personal.isEmpty() || client.isEmpty()) error("Spotify returned an empty token")
++                SpotifyFixTokens(personal = personal, client = client, refreshed = refreshed)
++            }
++        }
++
+     override fun getCanvas(
+         dataStoreManager: DataStoreManager,
+         videoId: String,
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LyricsCanvasRepository.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LyricsCanvasRepository.kt
+index d6ff47d..2d34a3b 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LyricsCanvasRepository.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LyricsCanvasRepository.kt
+@@ -31,7 +31,26 @@ import com.maxrave.domain.manager.DataStoreManager
+ import com.maxrave.domain.utils.Resource
+ import kotlinx.coroutines.flow.Flow
+ 
++/**
++ * SimpMusic Fix: the Spotify web-player token ([personal]) and client token ([client]) for calls to
++ * Spotify's own servers. [refreshed] tells whether they were just fetched from sp_dc or reused.
++ */
++data class SpotifyFixTokens(
++    val personal: String,
++    val client: String,
++    val refreshed: Boolean,
++)
++
+ interface LyricsCanvasRepository {
++    /**
++     * SimpMusic Fix: the stored Spotify tokens, refreshed from sp_dc when expired (or when [forceRefresh]).
++     * Fails with a readable message when the user is not signed in to Spotify or a refresh is refused.
++     */
++    suspend fun getFreshSpotifyTokens(
++        dataStoreManager: DataStoreManager,
++        forceRefresh: Boolean = false,
++    ): Result<SpotifyFixTokens>
++
+     fun getSavedLyrics(videoId: String): Flow<LyricsEntity?>
+ 
+     /** Saves the lyrics of a song. A copy the user picked is replaced only by another pick. */
