@@ -2171,6 +2171,14 @@ fun SettingScreen(
             // and the button that erases it belong together.
             item(key = "listening_history") {
                 SettingGroup(title = stringResource(Res.string.listening_history)) {
+                    // SimpMusic Fix: browse the user's songs by genre hashtag.
+                    SettingItem(
+                        title = "Genre tags",
+                        subtitle = "Browse and filter your songs by #genre",
+                        onClick = {
+                            navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination())
+                        },
+                    )
                     SettingItem(
                         title = stringResource(Res.string.local_tracking_title),
                         subtitle = stringResource(Res.string.local_tracking_description),

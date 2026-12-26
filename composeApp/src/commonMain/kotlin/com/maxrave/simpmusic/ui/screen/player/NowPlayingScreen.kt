@@ -757,6 +757,12 @@ fun NowPlayingScreenContent(
                 mediaPlayerHandler.removeMediaItem(index)
             },
             onQueueItemMore = { index, track -> queueMoreFor = index to track },
+            onOpenGenre = { genre ->
+                onDismiss()
+                navController.navigate(
+                    com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination(genreId = genre.id),
+                )
+            },
         )
 
     // Below `state`/`actions`: the landscape lyrics layout renders the current style's own track row

@@ -74,6 +74,14 @@ fun NavGraphBuilder.homeScreenGraph(
             navController = navController,
         )
     }
+    // SimpMusic Fix: the user's songs filtered by a genre hashtag.
+    screen<com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination> { entry ->
+        com.maxrave.simpmusic.fix.genre.GenreSongsScreen(
+            genreId = entry.toRoute<com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination>().genreId,
+            paddingValues = innerPadding,
+            navController = navController,
+        )
+    }
     screen<AppLogDestination> {
         AppLogScreen(
             paddingValues = innerPadding,

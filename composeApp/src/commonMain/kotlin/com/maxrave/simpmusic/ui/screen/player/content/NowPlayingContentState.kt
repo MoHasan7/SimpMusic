@@ -218,4 +218,6 @@ class NowPlayingContentActions(
     val onRemoveQueueItem: (index: Int) -> Unit,
     /** Opens the full song sheet for one queue entry; `index` is absolute, as above. */
     val onQueueItemMore: (index: Int, track: Track) -> Unit,
+    /** SimpMusic Fix: opens the user's songs filtered by this genre hashtag. */
+    val onOpenGenre: (com.maxrave.domain.data.model.genre.SongGenre) -> Unit = {},
 )

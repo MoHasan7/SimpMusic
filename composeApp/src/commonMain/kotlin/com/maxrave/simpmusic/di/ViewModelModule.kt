@@ -266,6 +266,9 @@ val viewModelModule =
             com.maxrave.simpmusic.fix.spotify.SpotifyWrappedViewModel(get(), get())
         }
         viewModel {
+            com.maxrave.simpmusic.fix.genre.GenreSongsViewModel(get(), get())
+        }
+        viewModel {
             WrappedViewModel(
                 get(),
                 get(),

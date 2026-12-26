@@ -1047,6 +1047,12 @@ fun NowPlayingContentSpotify(
                                         state = state,
                                         actions = actions,
                                     )
+                                    // SimpMusic Fix: the song's genres as coloured hashtags.
+                                    com.maxrave.simpmusic.fix.genre.NowPlayingGenreHashtags(
+                                        videoId = state.videoId,
+                                        onOpenGenre = actions.onOpenGenre,
+                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                    )
                                     if (getPlatform() == Platform.Android || getPlatform() == Platform.iOS) {
                                         SpotifyPlaybackControls(
                                             state = state,
