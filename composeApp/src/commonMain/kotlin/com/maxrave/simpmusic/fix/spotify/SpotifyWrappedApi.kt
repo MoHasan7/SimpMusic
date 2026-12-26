@@ -3,8 +3,9 @@
  *
  * Spotify's own Wrapped, read the way Spotify's app reads it. The request and the protobuf reader
  * are ported from Square by Lelonio (https://github.com/Lelonio/Square, GPL-3.0,
- * app/.../data/SpotifyWrapped.kt), rewritten for Kotlin Multiplatform and ktor. Square's Rive
- * backgrounds and audio are left out; the words, numbers, rows and covers are kept.
+ * app/.../data/SpotifyWrapped.kt), rewritten for Kotlin Multiplatform and ktor. Each story also
+ * carries Spotify's Rive background (with the pictures it asks for by name) and the stretch of
+ * music Spotify plays under it, as Square reads them.
  */
 
 package com.maxrave.simpmusic.fix.spotify
@@ -31,6 +32,16 @@ object SpotifyWrappedApi {
         val blocks: List<Block>,
         val song: Song?,
         val ground: Long? = null,
+        /** Spotify's animated background for it, when it has one. */
+        val background: Animation? = null,
+        /** What plays under it: the song's 30 s preview, or a sound of the Wrapped's own. */
+        val audio: String? = null,
+    )
+
+    /** A Rive file and the pictures it asks for by name (grain, map, avatars). */
+    data class Animation(
+        val url: String,
+        val images: Map<String, String>,
     )
 
     sealed interface Block {
@@ -42,6 +53,8 @@ object SpotifyWrappedApi {
             val weight: Int = 400,
             val centered: Boolean = true,
             val box: Pill? = null,
+            /** The variable font's width axis: 100 normal, 150 wide. */
+            val width: Int = 100,
         ) : Block
 
         data class Row(
@@ -259,6 +272,7 @@ object SpotifyWrappedApi {
         val weight: Int,
         val centered: Boolean = true,
         val box: Pill? = null,
+        val width: Int = 100,
     )
 
     private fun run(message: List<Field>): Run? {
@@ -267,7 +281,8 @@ object SpotifyWrappedApi {
         val hex = text(message.firstOrNull { it.number == 2 }?.bytes)
         val font = message.firstOrNull { it.number == 5 }?.bytes?.let(::fields).orEmpty()
         val weight = font.firstOrNull { it.number == 4 && it.bytes == null }?.varint?.toInt() ?: 400
-        return Run(string, style.varint.toInt(), color(hex), weight)
+        val width = font.firstOrNull { it.number == 5 && it.bytes == null }?.varint?.toInt() ?: 100
+        return Run(string, style.varint.toInt(), color(hex), weight, width = width)
     }
 
     private fun pill(message: List<Field>): Pill? {
@@ -363,7 +378,7 @@ object SpotifyWrappedApi {
                 i += if (detail != null) 3 else 2
                 continue
             }
-            blocks += Block.Line(run.text, run.style, run.color, run.weight, run.centered, run.box)
+            blocks += Block.Line(run.text, run.style, run.color, run.weight, run.centered, run.box, run.width)
             i++
         }
         if (covers.size in 1..6) blocks += Block.Covers(covers.toList())
@@ -375,7 +390,58 @@ object SpotifyWrappedApi {
             blocks = blocks,
             song = song(layout),
             ground = background,
+            background = runCatching { animation(kind.bytes!!) }.getOrNull(),
+            audio =
+                layout
+                    .firstOrNull { it.number == 7 }
+                    ?.bytes
+                    ?.let(::fields)
+                    ?.firstOrNull { it.number == 1 }
+                    ?.bytes
+                    ?.let(::text)
+                    ?.takeIf { it.startsWith("https://") },
         )
+    }
+
+    /**
+     * The scene's background animation (from Square): the first Rive file under it named a
+     * background, or failing that the first at all. An animation is a message with the file's URL
+     * in field 1 and its pictures in field 3, each a name in 1 and, in 2, a message with the URL in 7.
+     */
+    private fun animation(scene: ByteArray): Animation? {
+        val found = ArrayList<Animation>()
+
+        fun look(
+            bytes: ByteArray,
+            depth: Int,
+        ) {
+            if (depth > 12) return
+            val message = fields(bytes) ?: return
+            val url = text(message.firstOrNull { it.number == 1 }?.bytes)
+            if (url != null && url.startsWith("https://") && url.endsWith(".riv")) {
+                val images =
+                    message
+                        .filter { it.number == 3 }
+                        .mapNotNull { entry ->
+                            val pair = entry.bytes?.let(::fields) ?: return@mapNotNull null
+                            val name = text(pair.firstOrNull { it.number == 1 }?.bytes) ?: return@mapNotNull null
+                            val holder = pair.firstOrNull { it.number == 2 }?.bytes?.let(::fields)
+                            val image =
+                                text(holder?.firstOrNull { it.number == 7 }?.bytes)
+                                    ?.takeIf { it.startsWith("https://") } ?: return@mapNotNull null
+                            name to image
+                        }.toMap()
+                found += Animation(url, images)
+                return
+            }
+            for (field in message) {
+                val child = field.bytes ?: continue
+                if (text(child)?.startsWith("http") == true) continue
+                look(child, depth + 1)
+            }
+        }
+        look(scene, 0)
+        return found.firstOrNull { "background" in it.url } ?: found.firstOrNull()
     }
 
     private val RANK = Regex("^(?:#|[nN]\\.\\s?)?(\\d{1,2})$")

@@ -1,3 +1,5 @@
+@file:OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class)
+
 /*
  * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
  */
@@ -7,6 +9,8 @@ package com.maxrave.simpmusic.fix.spotify
 import androidx.compose.ui.text.intl.Locale
 import androidx.lifecycle.viewModelScope
 import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
+import com.maxrave.domain.mediaservice.handler.PlayerEvent
 import com.maxrave.domain.repository.LyricsCanvasRepository
 import com.maxrave.logger.Logger
 import com.maxrave.simpmusic.viewModel.base.BaseViewModel
@@ -36,7 +40,44 @@ sealed interface SpotifyWrappedUiState {
 class SpotifyWrappedViewModel(
     private val lyricsCanvasRepository: LyricsCanvasRepository,
     private val dataStoreManager: DataStoreManager,
+    private val mediaPlayerHandler: MediaPlayerHandler,
 ) : BaseViewModel() {
+    /** Whether the app's own music was playing when the stories opened (it resumes on close). */
+    private var pausedAppPlayback = false
+
+    /** Pauses SimpMusic's player while the stories (and their music) are on screen. */
+    fun pauseAppPlayback() {
+        if (pausedAppPlayback) return
+        viewModelScope.launch {
+            runCatching {
+                if (mediaPlayerHandler.controlState.value.isPlaying) {
+                    mediaPlayerHandler.onPlayerEvent(PlayerEvent.PlayPause)
+                    pausedAppPlayback = true
+                    Logger.i(TAG, "app playback paused for the stories")
+                }
+            }.onFailure { Logger.w(TAG, "could not pause app playback: ${it.message}") }
+        }
+    }
+
+    /** Resumes SimpMusic's player if [pauseAppPlayback] paused it. */
+    fun resumeAppPlayback() {
+        if (!pausedAppPlayback) return
+        pausedAppPlayback = false
+        kotlinx.coroutines.GlobalScope.launch {
+            runCatching {
+                if (!mediaPlayerHandler.controlState.value.isPlaying) {
+                    mediaPlayerHandler.onPlayerEvent(PlayerEvent.PlayPause)
+                    Logger.i(TAG, "app playback resumed after the stories")
+                }
+            }.onFailure { Logger.w(TAG, "could not resume app playback: ${it.message}") }
+        }
+    }
+
+    override fun onCleared() {
+        resumeAppPlayback()
+        super.onCleared()
+    }
+
     private val _state = MutableStateFlow<SpotifyWrappedUiState>(SpotifyWrappedUiState.Loading)
     val state: StateFlow<SpotifyWrappedUiState> = _state.asStateFlow()
 
@@ -101,6 +142,11 @@ class SpotifyWrappedViewModel(
             }
             val (stories, stats) = SpotifyWrappedApi.parse(answer.body)
             Logger.i(TAG, "parsed: ${stats.items} feed items, ${stats.layouts} Wrapped layouts, ${stats.stories} stories")
+            Logger.i(
+                TAG,
+                "stories with a Rive background: ${stories.count { it.background != null }}, " +
+                    "with story audio: ${stories.count { it.audio != null }}",
+            )
             return if (stories.isEmpty()) {
                 SpotifyWrappedUiState.Failed(
                     "Spotify answered, but sent no Wrapped stories",

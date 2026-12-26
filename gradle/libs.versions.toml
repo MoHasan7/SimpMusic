@@ -2,6 +2,8 @@
 # App version
 version-name = "2.9.0"
 version-code = "66"
+# SimpMusic Fix: Spotify Wrapped backgrounds
+rive = "11.16.3"
 
 android = "9.5.3"
 kotlin = "2.5.0"
@@ -102,6 +104,7 @@ zxing = "3.5.4"
 camerax = "1.7.0"
 
 [libraries]
+rive-android = { group = "app.rive", name = "rive-android", version.ref = "rive" }
 zxing-core = { module = "com.google.zxing:core", version.ref = "zxing" }
 camera-camera2 = { module = "androidx.camera:camera-camera2", version.ref = "camerax" }
 camera-lifecycle = { module = "androidx.camera:camera-lifecycle", version.ref = "camerax" }

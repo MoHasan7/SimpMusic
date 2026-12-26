@@ -2,7 +2,9 @@
  * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
  *
  * The story viewer follows the shape of Square's WrappedStories by Lelonio
- * (https://github.com/Lelonio/Square, GPL-3.0), drawn here with plain Compose: no Rive, no custom font.
+ * (https://github.com/Lelonio/Square, GPL-3.0). On Android each story plays Spotify's own Rive
+ * background and its music (see WrappedPlatform); the Compose words, rows and covers sit on top,
+ * and stay the whole story when a background can't be fetched or played.
  */
 
 package com.maxrave.simpmusic.fix.spotify
@@ -72,6 +74,8 @@ import androidx.navigation.NavController
 import coil3.compose.AsyncImage
 import com.maxrave.simpmusic.ui.icon.Close
 import com.maxrave.simpmusic.ui.icon.SimpIcons
+import com.maxrave.simpmusic.ui.icon.VolumeOff
+import com.maxrave.simpmusic.ui.icon.VolumeUp
 import kotlinx.coroutines.launch
 import org.koin.compose.viewmodel.koinViewModel
 
@@ -126,6 +130,10 @@ fun SpotifyWrappedScreen(
             }
 
             is SpotifyWrappedUiState.Ready -> {
+                DisposableEffect(Unit) {
+                    viewModel.pauseAppPlayback()
+                    onDispose { viewModel.resumeAppPlayback() }
+                }
                 WrappedStories(stories = s.stories, onClose = { navController.navigateUp() })
             }
         }
@@ -174,6 +182,17 @@ private fun WrappedStories(
     val accent = story.accent?.let { Color(it) } ?: Color(0xFFA1A2F7)
     val glow by animateColorAsState(accent, tween(600), label = "wrappedGlow")
     val ground by animateColorAsState(story.ground?.let { Color(it) } ?: STORY_GROUND, tween(600), label = "wrappedGround")
+    var muted by remember { mutableStateOf(false) }
+    // Backgrounds that could not be fetched or played: those stories keep the plain light.
+    val brokenBackgrounds = remember { androidx.compose.runtime.mutableStateListOf<String>() }
+    var fontReady by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { fontReady = WrappedPlatform.loadStoryFont() }
+    // The next story's background, fetched while this one is read.
+    LaunchedEffect(index) {
+        if (WrappedPlatform.riveAvailable) {
+            stories.getOrNull(index + 1)?.background?.let { WrappedPlatform.prefetch(it) }
+        }
+    }
 
     LaunchedEffect(index, held) {
         if (held) {
@@ -236,6 +255,21 @@ private fun WrappedStories(
                 )
             },
     ) {
+        // Spotify's own animated background for the story, under everything else.
+        val animation = story.background?.takeIf { WrappedPlatform.riveAvailable && it.url !in brokenBackgrounds }
+        if (animation != null) {
+            androidx.compose.runtime.key(story.id) {
+                WrappedRiveBackground(
+                    animation,
+                    Modifier.fillMaxSize(),
+                    onFailed = { if (animation.url !in brokenBackgrounds) brokenBackgrounds += animation.url },
+                )
+            }
+            // A veil between the animation and the words.
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+        }
+        // The story's own stretch of music, as Spotify plays it.
+        WrappedStoryAudio(story.audio, muted)
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(
                 Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 8.dp),
@@ -270,6 +304,19 @@ private fun WrappedStories(
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
                 )
+                if (stories.any { it.audio != null }) {
+                    Icon(
+                        if (muted) SimpIcons.VolumeOff else SimpIcons.VolumeUp,
+                        contentDescription = if (muted) "Unmute" else "Mute",
+                        tint = Color.White,
+                        modifier =
+                            Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .clickable { muted = !muted }
+                                .padding(8.dp),
+                    )
+                }
                 Icon(
                     SimpIcons.Close,
                     contentDescription = "Close",
@@ -291,7 +338,7 @@ private fun WrappedStories(
                 modifier = Modifier.weight(1f),
             ) { shown ->
                 val page = stories[shown.coerceIn(0, stories.lastIndex)]
-                StoryPage(page, accent = page.accent?.let { Color(it) } ?: accent)
+                StoryPage(page, accent = page.accent?.let { Color(it) } ?: accent, fontReady = fontReady)
             }
             story.song?.let { SongPill(it) }
         }
@@ -302,6 +349,7 @@ private fun WrappedStories(
 private fun StoryPage(
     story: SpotifyWrappedApi.Story,
     accent: Color,
+    fontReady: Boolean,
 ) {
     Column(
         Modifier
@@ -313,19 +361,20 @@ private fun StoryPage(
         for (block in story.blocks) {
             when (block) {
                 is SpotifyWrappedApi.Block.Count -> {
-                    CountUp(block.value, accent, Modifier.align(Alignment.CenterHorizontally))
+                    CountUp(block.value, accent, fontReady, Modifier.align(Alignment.CenterHorizontally))
                 }
 
                 is SpotifyWrappedApi.Block.Line -> {
                     StoryLine(
                         block,
                         accent,
+                        fontReady,
                         Modifier.align(if (block.centered) Alignment.CenterHorizontally else Alignment.Start),
                     )
                 }
 
                 is SpotifyWrappedApi.Block.Row -> {
-                    StoryRow(block, accent)
+                    StoryRow(block, accent, fontReady)
                 }
 
                 is SpotifyWrappedApi.Block.Covers -> {
@@ -353,6 +402,7 @@ private fun sizeOf(style: Int) =
 private fun StoryLine(
     line: SpotifyWrappedApi.Block.Line,
     accent: Color,
+    fontReady: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val color = line.color?.let { Color(it) } ?: accent
@@ -364,6 +414,7 @@ private fun StoryLine(
         fontSize = size,
         lineHeight = size * 1.1f,
         fontWeight = FontWeight(line.weight.coerceIn(100, 900)),
+        fontFamily = if (fontReady) WrappedPlatform.storyFont(line.weight, line.width) else null,
         textAlign = if (line.centered) TextAlign.Center else TextAlign.Start,
         style =
             TextStyle(
@@ -387,6 +438,7 @@ private fun StoryLine(
 private fun StoryRow(
     row: SpotifyWrappedApi.Block.Row,
     accent: Color,
+    fontReady: Boolean,
 ) {
     val box = row.box
     Row(
@@ -404,7 +456,12 @@ private fun StoryRow(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(row.rank, color = accent, fontSize = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.width(32.dp))
+        Text(
+            row.rank,
+            color = accent,
+            fontSize = 22.sp,
+            fontFamily = if (fontReady) WrappedPlatform.storyFont(400, 100) else null,
+            textAlign = TextAlign.Center, modifier = Modifier.width(32.dp))
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(
@@ -413,11 +470,17 @@ private fun StoryRow(
                 fontSize = 19.sp,
                 lineHeight = 21.sp,
                 fontWeight = FontWeight.ExtraBold,
+                fontFamily = if (fontReady) WrappedPlatform.storyFont(800, 150) else null,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
             row.detail?.let {
-                Text(it, color = accent, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(
+                    it,
+                    color = accent,
+                    fontSize = 15.sp,
+                    fontFamily = if (fontReady) WrappedPlatform.storyFont(400, 100) else null,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -460,6 +523,7 @@ internal fun groupDigits(value: Long): String {
 private fun CountUp(
     value: Long,
     accent: Color,
+    fontReady: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val shown = remember(value) { Animatable(0f) }
@@ -472,6 +536,7 @@ private fun CountUp(
         fontSize = 68.sp,
         lineHeight = 72.sp,
         fontWeight = FontWeight.ExtraBold,
+        fontFamily = if (fontReady) WrappedPlatform.storyFont(800, 150) else null,
         modifier = modifier,
     )
 }

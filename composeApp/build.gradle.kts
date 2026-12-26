@@ -112,6 +112,9 @@ kotlin {
 
             // Login WebViews: startUpWebView moves Chromium startup off the main thread
             implementation(libs.androidx.webkit)
+
+            // SimpMusic Fix: Spotify Wrapped's own Rive backgrounds (MIT)
+            implementation(libs.rive.android)
         }
         commonMain.dependencies {
             implementation(libs.runtime)
