@@ -1769,7 +1769,13 @@ class SharedViewModel(
     private var _updateResponse = MutableStateFlow<UpdateData?>(null)
     val updateResponse: StateFlow<UpdateData?> = _updateResponse
 
-    fun checkForUpdate() {
+    /** [manual]: from Settings › Check for update, which says so when there is nothing new. */
+    fun checkForUpdate(manual: Boolean = true) {
+        // SimpMusic Fix: updates come from the fork's own GitHub Releases, not upstream's.
+        com.maxrave.simpmusic.fix.update.FixUpdate.updater?.let { updater ->
+            checkForFixUpdate(updater, manual)
+            return
+        }
         // Raised before the coroutine starts, so Home's launch banner, which reads it right after
         // startup, can never miss a check that is already under way but not yet marked.
         _isCheckingUpdate.value = true
@@ -1815,6 +1821,46 @@ class SharedViewModel(
             // banner waits for this flag, so it must never stay raised.
             _isCheckingUpdate.value = false
         }
+    }
+
+    private fun checkForFixUpdate(
+        updater: com.maxrave.simpmusic.fix.update.FixUpdater,
+        manual: Boolean,
+    ) {
+        val tag = com.maxrave.simpmusic.fix.update.UPDATE_TAG
+        _isCheckingUpdate.value = true
+        viewModelScope.launch {
+            dataStoreManager.putString(
+                "CheckForUpdateAt",
+                com.maxrave.simpmusic.extension.currentTimeMillisNow().toString(),
+            )
+            com.maxrave.logger.Logger.i(
+                tag,
+                "checking ${com.maxrave.simpmusic.fix.update.FIX_REPO} releases/latest (this build: fix-${updater.currentRun}, ${if (manual) "by hand" else "automatic"})",
+            )
+            updater
+                .latestRelease()
+                .onSuccess { release ->
+                    if (release != null && release.runNumber > updater.currentRun) {
+                        com.maxrave.logger.Logger.i(tag, "update available: ${release.tag} (${release.apkName}, ${release.apkSize} bytes)")
+                        val size = if (release.apkSize > 0) " · ${com.maxrave.simpmusic.fix.update.formatMb(release.apkSize)}" else ""
+                        showedUpdateDialog = true
+                        com.maxrave.simpmusic.fix.update.FixUpdate.offer(release)
+                        _updateResponse.value =
+                            UpdateData(
+                                tagName = "${release.name}$size",
+                                releaseTime = release.publishedAt,
+                                body = release.body,
+                            )
+                    } else {
+                        com.maxrave.logger.Logger.i(tag, "up to date (latest: ${release?.tag ?: "none"}, this build: fix-${updater.currentRun})")
+                        if (manual) makeToast("SimpMusic Fix is up to date (build ${updater.currentRun})")
+                    }
+                }.onFailure {
+                    com.maxrave.logger.Logger.w(tag, "update check failed: ${it::class.simpleName}: ${it.message}")
+                    if (manual) makeToast("Couldn't check for updates: ${it.message ?: it::class.simpleName}")
+                }
+        }.invokeOnCompletion { _isCheckingUpdate.value = false }
     }
 
     /**

@@ -531,8 +531,17 @@ fun App(
         }
     }
 
-    LaunchedEffect(updateData) {
+    // SimpMusic Fix: every offer of a fork release opens the dialog, even the same release again.
+    val fixOfferSeq by com.maxrave.simpmusic.fix.update.FixUpdate.offerSeq.collectAsStateWithLifecycle()
+    LaunchedEffect(updateData, fixOfferSeq) {
         val response = updateData ?: return@LaunchedEffect
+        if (com.maxrave.simpmusic.fix.update.FixUpdate.updater != null) {
+            // The fork's check only sets updateData for a newer release (compared by run number).
+            if (viewModel.showedUpdateDialog && com.maxrave.simpmusic.fix.update.FixUpdate.offered.value != null) {
+                shouldShowUpdateDialog = true
+            }
+            return@LaunchedEffect
+        }
         // Only a NEWER release is offered. This used to compare the tags for inequality, which told a
         // build ahead of the latest release (dev, beta) to "update" back down to it, and told every
         // F-Droid-channel user to update on each launch: that channel's tag carries no leading "v".
@@ -1080,7 +1089,13 @@ fun App(
                                 onClick = {
                                     shouldShowUpdateDialog = false
                                     viewModel.showedUpdateDialog = false
-                                    openUrl("https://simpmusic.org/download")
+                                    val fixRelease = com.maxrave.simpmusic.fix.update.FixUpdate.offered.value
+                                    if (com.maxrave.simpmusic.fix.update.FixUpdate.updater != null && fixRelease != null) {
+                                        // SimpMusic Fix: download inside the app, then Android's installer.
+                                        com.maxrave.simpmusic.fix.update.FixUpdate.start(fixRelease)
+                                    } else {
+                                        openUrl("https://simpmusic.org/download")
+                                    }
                                 },
                             ) {
                                 Text(
@@ -1186,6 +1201,8 @@ fun App(
                         },
                     )
                 }
+
+                com.maxrave.simpmusic.fix.update.FixUpdateProgressDialog()
 
                 if (showNotificationPermissionDialog || showDesktopNotificationPermissionDialog) {
                     var doNotShowAgain by remember { mutableStateOf(false) }

@@ -82,7 +82,10 @@ class SimpMusicApplication :
         super.onCreate()
         // First, so the rest of startup reaches the App log too (Settings → Developer option).
         Logger.enableFileLogging(File(filesDir, "logs").path)
-        configCrashlytics(this, BuildKonfig.sentryDsn, isDevBuild = BuildConfig.DEBUG)
+        // SimpMusic Fix: the fork (".dev" id) counts as a dev build whether it is built as debug or as
+        // release, so a release-type build behaves exactly like the debug builds before it.
+        val fixDevBuild = BuildConfig.DEBUG || BuildConfig.APPLICATION_ID.endsWith(".dev")
+        configCrashlytics(this, BuildKonfig.sentryDsn, isDevBuild = fixDevBuild)
         configLastfm(BuildKonfig.lastfmApiKey, BuildKonfig.lastfmSecret)
         // Before Koin: DiscordRepository is created at start and reads which login this build uses.
         configDiscord(BuildKonfig.discordClientId)
@@ -94,7 +97,7 @@ class SimpMusicApplication :
                     applicationId = BuildConfig.APPLICATION_ID,
                     versionName = BuildConfig.VERSION_NAME,
                     platform = "Android ${Build.VERSION.RELEASE}",
-                    isDevBuild = BuildConfig.DEBUG,
+                    isDevBuild = fixDevBuild,
                 ),
             )
             loadKoinModules(viewModelModule)

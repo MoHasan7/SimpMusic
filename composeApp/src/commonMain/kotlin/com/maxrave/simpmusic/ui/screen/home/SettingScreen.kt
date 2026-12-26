@@ -3221,7 +3221,13 @@ fun SettingScreen(
                             switch = (usageStatistics to { viewModel.setUsageStatistics(it) }),
                         )
                     }
-                    SettingItem(
+                    // SimpMusic Fix: on Android, updates come only from the fork's GitHub Releases.
+                    if (com.maxrave.simpmusic.fix.update.FixUpdate.updater != null) {
+                        SettingItem(
+                            title = stringResource(Res.string.update_channel),
+                            subtitle = "SimpMusic Fix releases (github.com/${com.maxrave.simpmusic.fix.update.FIX_REPO})",
+                        )
+                    } else SettingItem(
                         title = stringResource(Res.string.update_channel),
                         subtitle =
                             if (updateChannel == DataStoreManager.FDROID) {

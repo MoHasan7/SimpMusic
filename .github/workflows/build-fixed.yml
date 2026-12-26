@@ -8,6 +8,8 @@
 #     one and the statistics switch is fixed to off.
 #  4. Extra features (Spotify Wrapped, genre hashtags, Dynamic Island, ...): app code lives in
 #     this repo; changes to the core submodule are patch files in fix/core/, applied in order.
+#  5. Every successful build is published as a GitHub Release (tag fix-<run number>) with the
+#     arm64 APK attached; the app checks the latest release and updates itself in place.
 # Installs beside the original as com.maxrave.simpmusic.dev.
 name: Build SimpMusic Fix
 on:
@@ -16,10 +18,14 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
+          # Full history and tags, for the release notes (commits since the previous fix-* tag).
+          fetch-depth: 0
 
       - name: Apply the signed-in playback fix to core
         working-directory: core
@@ -69,7 +75,9 @@ jobs:
           # Every build gets a higher versionCode than the last (100000 + this workflow's run number),
           # so Android installs it over the previous one as an update.
           sed -i "s|^version-code = \".*\"|version-code = \"$((100000 + GITHUB_RUN_NUMBER))\"|" gradle/libs.versions.toml
-          grep -n "^version-code" gradle/libs.versions.toml
+          # A readable name: <upstream version>-fix.<run number>, e.g. 2.9.0-fix.16.
+          sed -i "s|^version-name = \"\(.*\)\"|version-name = \"\1-fix.$GITHUB_RUN_NUMBER\"|" gradle/libs.versions.toml
+          grep -n -E "^version-(code|name)" gradle/libs.versions.toml
           printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
 
       - uses: actions/setup-java@v5
@@ -100,10 +108,47 @@ jobs:
           ./gradlew exportLibraryDefinitions
           ./gradlew androidApp:assembleDebug
 
+      - name: Pick the arm64 APK
+        run: |
+          ls -l androidApp/build/outputs/apk/*/
+          APK=$(ls androidApp/build/outputs/apk/*/*arm64-v8a*.apk | head -1)
+          [ -n "$APK" ] || { echo "::error::no arm64-v8a APK was built"; exit 1; }
+          mkdir -p dist
+          cp "$APK" "dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk"
+          ls -l dist
+          echo "APK size: $(stat -c %s dist/*.apk) bytes"
+
       - uses: actions/upload-artifact@v5
         with:
           name: SimpMusic-Fix
-          path: androidApp/build/outputs/apk/debug/*.apk
+          path: dist/*.apk
+          # An APK is already compressed.
+          compression-level: 0
+
+      - name: Publish as a GitHub Release (the app updates from it)
+        # Only builds signed with the saved key: one signed with a fresh key cannot update the app.
+        if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') == '' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="fix-${GITHUB_RUN_NUMBER}"
+          PREV=$(git tag -l 'fix-*' --sort=-v:refname | grep -v "^$TAG$" | head -1 || true)
+          {
+            if [ -n "$PREV" ]; then
+              echo "Changes since $PREV:"
+              echo
+              git log --no-merges --format='- %s' "$PREV..$GITHUB_SHA" | head -60
+            else
+              echo "Recent changes:"
+              echo
+              git log --no-merges --format='- %s' -n 15 "$GITHUB_SHA"
+            fi
+          } > notes.md
+          cat notes.md
+          gh release create "$TAG" "dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "SimpMusic Fix ${GITHUB_RUN_NUMBER}" --notes-file notes.md --latest
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
 
       - uses: actions/upload-artifact@v5
         if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') != '' }}

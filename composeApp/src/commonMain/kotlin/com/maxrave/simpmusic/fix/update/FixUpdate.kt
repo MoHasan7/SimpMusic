@@ -1,0 +1,214 @@
+/*
+ * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
+ *
+ * In-app updates from the fork's own GitHub Releases (MoHasan7/SimpMusic, tags fix-<run number>):
+ * the app asks GitHub for the latest release, compares its run number with this build's
+ * (versionCode - 100000), offers it in the app's update dialog, and on "Download" fetches the APK
+ * inside the app and hands it to Android's package installer, which updates in place (same id,
+ * same signing key), so sign-ins and history stay.
+ */
+
+package com.maxrave.simpmusic.fix.update
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.maxrave.logger.Logger
+import com.maxrave.simpmusic.ui.theme.typo
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
+
+const val UPDATE_TAG = "Fix/Update"
+const val FIX_REPO = "MoHasan7/SimpMusic"
+
+data class FixRelease(
+    val runNumber: Int,
+    val tag: String,
+    val name: String,
+    val publishedAt: String?,
+    val body: String,
+    val apkName: String,
+    val apkUrl: String,
+    val apkSize: Long,
+    val pageUrl: String,
+)
+
+sealed interface FixDownloadState {
+    data object Idle : FixDownloadState
+
+    data class Downloading(
+        val release: FixRelease,
+        val bytes: Long,
+        val total: Long,
+    ) : FixDownloadState
+
+    data class Failed(
+        val release: FixRelease,
+        val message: String,
+    ) : FixDownloadState
+}
+
+/** The platform half (Android only). Desktop and iOS have none, and keep the upstream check. */
+interface FixUpdater {
+    /** This build's run number: versionCode - 100000. */
+    val currentRun: Int
+
+    /** The fork's latest release, or null when it has no APK attached. */
+    suspend fun latestRelease(): Result<FixRelease?>
+
+    /** Downloads the APK (reporting bytes, total) and opens Android's installer on it. */
+    suspend fun downloadAndInstall(
+        release: FixRelease,
+        onProgress: (Long, Long) -> Unit,
+    ): Result<Unit>
+}
+
+object FixUpdate {
+    var updater: FixUpdater? = null
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var job: Job? = null
+
+    /** The release the update dialog is offering, if any. */
+    private val _offered = MutableStateFlow<FixRelease?>(null)
+    val offered: StateFlow<FixRelease?> = _offered
+
+    /** Bumped on every offer, so the dialog opens again even for the same release. */
+    private val _offerSeq = MutableStateFlow(0)
+    val offerSeq: StateFlow<Int> = _offerSeq
+
+    private val _state = MutableStateFlow<FixDownloadState>(FixDownloadState.Idle)
+    val state: StateFlow<FixDownloadState> = _state
+
+    fun offer(release: FixRelease) {
+        _offered.value = release
+        _offerSeq.value = _offerSeq.value + 1
+    }
+
+    fun start(release: FixRelease) {
+        val u = updater ?: return
+        if (job?.isActive == true) return
+        Logger.i(UPDATE_TAG, "download started: ${release.apkName} (${release.apkSize} bytes) from ${release.apkUrl}")
+        _state.value = FixDownloadState.Downloading(release, 0, release.apkSize)
+        job =
+            scope.launch {
+                var last = -1L
+                val result =
+                    u.downloadAndInstall(release) { bytes, total ->
+                        // About every 256 KB is plenty for a progress bar.
+                        if (bytes - last >= 256 * 1024 || bytes == total) {
+                            last = bytes
+                            _state.value = FixDownloadState.Downloading(release, bytes, total)
+                        }
+                    }
+                result
+                    .onSuccess {
+                        Logger.i(UPDATE_TAG, "download finished, system installer opened for fix-${release.runNumber}")
+                        _state.value = FixDownloadState.Idle
+                    }.onFailure {
+                        if (it is kotlinx.coroutines.CancellationException) {
+                            Logger.i(UPDATE_TAG, "download cancelled")
+                            _state.value = FixDownloadState.Idle
+                        } else {
+                            Logger.e(UPDATE_TAG, "download/install failed: ${it::class.simpleName}: ${it.message}")
+                            _state.value = FixDownloadState.Failed(release, it.message ?: it::class.simpleName ?: "Unknown error")
+                        }
+                    }
+            }
+    }
+
+    fun cancel() {
+        job?.cancel()
+        job = null
+        _state.value = FixDownloadState.Idle
+    }
+
+    fun dismissError() {
+        _state.value = FixDownloadState.Idle
+    }
+}
+
+fun formatMb(bytes: Long): String {
+    val tenths = (bytes / 1024.0 / 1024.0 * 10).roundToInt()
+    return "${tenths / 10}.${tenths % 10} MB"
+}
+
+/** Shows download progress, or what went wrong, while an update is being fetched. */
+@Composable
+fun FixUpdateProgressDialog() {
+    val state by FixUpdate.state.collectAsStateWithLifecycle()
+    when (val s = state) {
+        is FixDownloadState.Downloading -> {
+            AlertDialog(
+                properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+                onDismissRequest = {},
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { FixUpdate.cancel() }) {
+                        Text("Cancel", style = typo().bodySmall)
+                    }
+                },
+                title = { Text("Downloading ${s.release.name}", style = typo().labelSmall) },
+                text = {
+                    Column {
+                        if (s.total > 0) {
+                            LinearProgressIndicator(
+                                progress = { (s.bytes.toFloat() / s.total).coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                "${formatMb(s.bytes)} of ${formatMb(s.total)} · ${(s.bytes * 100 / s.total)}%",
+                                style = typo().bodySmall,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        } else {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            Text(formatMb(s.bytes), style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp))
+                        }
+                        Text(
+                            "Android will ask you to confirm the update when it's done. Your sign-ins and library stay.",
+                            style = typo().bodySmall,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                },
+            )
+        }
+
+        is FixDownloadState.Failed -> {
+            AlertDialog(
+                onDismissRequest = { FixUpdate.dismissError() },
+                confirmButton = {
+                    TextButton(onClick = { FixUpdate.start(s.release) }) {
+                        Text("Try again", style = typo().bodySmall)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { FixUpdate.dismissError() }) {
+                        Text("Close", style = typo().bodySmall)
+                    }
+                },
+                title = { Text("Update didn't download", style = typo().labelSmall) },
+                text = { Text(s.message, style = typo().bodySmall) },
+            )
+        }
+
+        FixDownloadState.Idle -> {}
+    }
+}

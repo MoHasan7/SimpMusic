@@ -298,7 +298,9 @@ class MainActivity : AppCompatActivity() {
         }
         viewModel.getLocation()
 
-        if (!BuildConfig.DEBUG) viewModel.checkOfficialBuild(packageName, signingCertSha256())
+        // SimpMusic Fix: no "official build" check. It compares this APK's signature with upstream's
+        // F-Droid keys, so a non-debug build of the fork (own key) would lock itself out.
+        if (false && !BuildConfig.DEBUG) viewModel.checkOfficialBuild(packageName, signingCertSha256())
         setContent {
             App(viewModel)
         }
@@ -355,8 +357,25 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdate() {
-        // SimpMusic Fix: no automatic update check or update dialog at launch; it would offer the
-        // upstream SimpMusic release. Settings › Check for update still works by hand.
+        // SimpMusic Fix: updates come from the fork's own GitHub Releases (MoHasan7/SimpMusic), never
+        // upstream's. Checked at launch at most once a day, while Settings › Auto check for update
+        // is on; Settings › Check for update checks right away.
+        val updater =
+            com.maxrave.simpmusic.fix.update.FixUpdate.updater
+                ?: com.maxrave.simpmusic.fix.update
+                    .AndroidFixUpdater(applicationContext, BuildConfig.VERSION_CODE.toLong())
+                    .also { com.maxrave.simpmusic.fix.update.FixUpdate.updater = it }
+        if (!viewModel.shouldCheckForUpdate()) {
+            Logger.i(com.maxrave.simpmusic.fix.update.UPDATE_TAG, "automatic check is off (Settings)")
+            return
+        }
+        val last = getString("CheckForUpdateAt")?.toLongOrNull() ?: 0L
+        val since = System.currentTimeMillis() - last
+        if (since in 0 until 24L * 60 * 60 * 1000) {
+            Logger.d(com.maxrave.simpmusic.fix.update.UPDATE_TAG, "checked ${since / 60000} min ago, next check after a day (build fix-${updater.currentRun})")
+            return
+        }
+        viewModel.checkForUpdate(manual = false)
     }
 
     private fun putString(
