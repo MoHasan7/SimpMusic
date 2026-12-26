@@ -1,7 +1,14 @@
 # SimpMusic Fix: a personal build of SimpMusic (GPL-3.0, github.com/maxrave-dev/SimpMusic).
-# Change from the original: playback requests carry the signed-in account
-# (maxrave-dev/core pull request #60, commits 1-4), so songs play on a VPN
-# that YouTube bot-checks. Installs beside the original as com.maxrave.simpmusic.dev.
+# Changes from the original:
+#  1. Playback requests carry the signed-in account (maxrave-dev/core PR #60, commits 1-4),
+#     so songs play on a VPN that YouTube bot-checks.
+#  2. Every build is signed with the same key (repository secret SIGNING_KEYSTORE), so a new
+#     build installs over the old one and keeps sign-ins and history.
+#  3. No crash reporting and no usage statistics: the Sentry module is swapped for the empty
+#     one and the statistics switch is fixed to off.
+#  4. Extra features (Spotify Wrapped, genre hashtags, Dynamic Island, ...): app code lives in
+#     this repo; changes to the core submodule are patch files in fix/core/, applied in order.
+# Installs beside the original as com.maxrave.simpmusic.dev.
 name: Build SimpMusic Fix
 on:
   workflow_dispatch:
@@ -36,24 +43,65 @@ jobs:
           done
           git log --oneline -5
 
+      - name: Apply the fork's own core patches (fix/core/*.patch)
+        working-directory: core
+        run: |
+          shopt -s nullglob
+          for p in $(ls ../fix/core/*.patch 2>/dev/null | sort); do
+            echo "Applying $p"
+            git apply --whitespace=nowarn "$p"
+          done
+          git status --short
+
+      - name: Turn off crash reports and usage statistics
+        run: |
+          sed -i 's|implementation(projects.crashlytics)$|implementation(projects.crashlyticsEmpty)|' androidApp/build.gradle.kts
+          grep -n "crashlytics" androidApp/build.gradle.kts
+          T=core/domain/src/commonMain/kotlin/com/maxrave/domain/utils/Telemetry.kt
+          sed -i 's|^    @Volatile var enabled: Boolean = false$|    var enabled: Boolean\n        get() = false\n        set(_) {}|' "$T"
+          grep -n -A2 "var enabled" "$T"
+
       - name: Name the app and build for arm64 only
         run: |
           sed -i 's|<string name="app_name">[^<]*</string>|<string name="app_name">SimpMusic Fix</string>|' androidApp/src/debug/res/values/app_name.xml
           sed -i '/abiFilters.add("x86_64")/d;/abiFilters.add("armeabi-v7a")/d' androidApp/build.gradle.kts
           printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           java-version: 21
           distribution: microsoft
           cache: gradle
+
+      - name: Use the same signing key every time
+        env:
+          SIGNING_KEYSTORE: ${{ secrets.SIGNING_KEYSTORE }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$SIGNING_KEYSTORE" ]; then
+            echo "$SIGNING_KEYSTORE" | base64 -d > ~/.android/debug.keystore
+            echo "Signing with the saved key."
+          else
+            keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android \
+              -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=SimpMusic Fix"
+            mkdir -p key-out
+            base64 -w0 ~/.android/debug.keystore > key-out/SIGNING_KEYSTORE.txt
+            echo "::warning::No SIGNING_KEYSTORE secret yet. A new key was made: save the text in the SIGNING_KEYSTORE-save-me artifact as a repository secret named SIGNING_KEYSTORE."
+          fi
 
       - name: Build
         run: |
           ./gradlew exportLibraryDefinitions
           ./gradlew androidApp:assembleDebug
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: SimpMusic-Fix
           path: androidApp/build/outputs/apk/debug/*.apk
+
+      - uses: actions/upload-artifact@v5
+        if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') != '' }}
+        with:
+          name: SIGNING_KEYSTORE-save-me
+          path: key-out/SIGNING_KEYSTORE.txt
