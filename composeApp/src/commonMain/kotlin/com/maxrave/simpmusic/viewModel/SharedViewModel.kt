@@ -2218,8 +2218,13 @@ class SharedViewModel(
                         requestLyrics(source, song, artist, duration).firstOrNull { it is Resource.Success }?.data
                     }
                 }
-            }?.takeIf { !it.lines.isNullOrEmpty() }
+            }?.let { com.maxrave.simpmusic.fix.lyrics.LyricsPromoFilter.clean(it, source.id) }
+                ?.takeIf { !it.lines.isNullOrEmpty() }
         Logger.d(tag, "Lyrics from ${source.id} for ${song.videoId}: ${lyrics?.syncType}")
+        Logger.i(
+            com.maxrave.simpmusic.fix.lyrics.LYRICS_TAG,
+            "source ${source.id} for ${song.videoId}: " + (lyrics?.let { "${it.lines?.size} lines, ${it.syncType}" } ?: "nothing"),
+        )
         if (lyrics == null || lyrics.isDeleted(song.videoId, source.provider)) return null
         return SourceLyrics(lyrics, translated, source.provider)
     }
@@ -2245,6 +2250,12 @@ class SharedViewModel(
             LyricsSource.LRCLIB -> lyricsCanvasRepository.getLrclibLyricsData(artist, song.title, duration)
 
             LyricsSource.BETTER_LYRICS -> lyricsCanvasRepository.getBetterLyrics(artist, song.title, duration)
+
+            LyricsSource.LYRICS_PLUS, LyricsSource.LOSSLESS, LyricsSource.LYRICS_OVH ->
+                kotlinx.coroutines.flow.flow {
+                    val found = com.maxrave.simpmusic.fix.lyrics.FixLyricsSources.fetch(source, song.title, artist, duration)
+                    if (found != null) emit(Resource.Success<Lyrics>(found)) else emit(Resource.Error<Lyrics>("Not found"))
+                }
 
             else -> lyricsCanvasRepository.getLyricsFrom(source, song.title, artist, duration)
         }
@@ -2850,6 +2861,11 @@ enum class LyricsProvider {
     NETEASE,
     AI,
     OFFLINE,
+
+    // SimpMusic Fix
+    LYRICS_PLUS,
+    LOSSLESS,
+    LYRICS_OVH,
 }
 
 val LyricsSource.provider: LyricsProvider
@@ -2863,6 +2879,9 @@ val LyricsSource.provider: LyricsProvider
             LyricsSource.KUGOU -> LyricsProvider.KUGOU
             LyricsSource.NETEASE -> LyricsProvider.NETEASE
             LyricsSource.YOUTUBE -> LyricsProvider.YOUTUBE
+            LyricsSource.LYRICS_PLUS -> LyricsProvider.LYRICS_PLUS
+            LyricsSource.LOSSLESS -> LyricsProvider.LOSSLESS
+            LyricsSource.LYRICS_OVH -> LyricsProvider.LYRICS_OVH
         }
 
 data class NowPlayingScreenData(

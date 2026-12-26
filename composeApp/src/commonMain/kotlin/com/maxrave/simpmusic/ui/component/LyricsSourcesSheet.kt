@@ -88,6 +88,9 @@ import simpmusic.composeapp.generated.resources.rich_synced
 import simpmusic.composeapp.generated.resources.simpmusic_lyrics
 import simpmusic.composeapp.generated.resources.spotify
 import simpmusic.composeapp.generated.resources.youtube_transcript
+import simpmusic.composeapp.generated.resources.fix_lyrics_ovh
+import simpmusic.composeapp.generated.resources.fix_lossless
+import simpmusic.composeapp.generated.resources.fix_lyrics_plus
 
 /** Every lyrics source in the order it is asked: drag a handle to move one, switch one off to never ask it. */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -260,6 +263,9 @@ fun LyricsSource.label(): String =
             LyricsSource.KUGOU -> Res.string.kugou
             LyricsSource.NETEASE -> Res.string.netease
             LyricsSource.YOUTUBE -> Res.string.youtube_transcript
+            LyricsSource.LYRICS_PLUS -> Res.string.fix_lyrics_plus
+            LyricsSource.LOSSLESS -> Res.string.fix_lossless
+            LyricsSource.LYRICS_OVH -> Res.string.fix_lyrics_ovh
         },
     )
 

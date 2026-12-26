@@ -1,0 +1,76 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
+index 56f5eca..8f96c36 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
+@@ -730,6 +730,15 @@ internal class LyricsCanvasRepositoryImpl(
+                             ),
+                         )
+ 
++                    LyricsSource.LYRICS_PLUS, LyricsSource.LOSSLESS, LyricsSource.LYRICS_OVH ->
++                        listOfNotNull(
++                            candidate(
++                                source,
++                                com.maxrave.domain.utils.FixLyricsHook.provider
++                                    ?.invoke(source, title, artist, duration),
++                            ),
++                        )
++
+                     LyricsSource.LRCLIB, LyricsSource.LRC_RED, LyricsSource.KUGOU, LyricsSource.NETEASE ->
+                         searchByName(source, LyricsSearch(title, artist, duration, exact = false))
+                             .getOrThrow()
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/lyrics/LyricsSource.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/lyrics/LyricsSource.kt
+index 061b0fe..5cc2d32 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/lyrics/LyricsSource.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/lyrics/LyricsSource.kt
+@@ -33,8 +33,16 @@ enum class LyricsSource(
+     KUGOU("kugou", true),
+     NETEASE("netease", true),
+     YOUTUBE("youtube", false),
++
++    // SimpMusic Fix: sources answered by the app (FixLyricsHook).
++    LYRICS_PLUS("lyrics_plus", true),
++    LOSSLESS("lossless", true),
++    LYRICS_OVH("lyrics_ovh", false),
+ }
+ 
++/** SimpMusic Fix: the word-synced sources that go to the top of a list that does not know them yet. */
++val FIX_TOP_LYRICS_SOURCES = listOf(LyricsSource.LYRICS_PLUS, LyricsSource.LOSSLESS)
++
+ /** One row of the user's list. Sources are asked from the top down; one that is off is never asked. */
+ data class LyricsSourceSetting(
+     val source: LyricsSource,
+@@ -74,7 +82,10 @@ object LyricsSourceOrder {
+                 .filter { source -> known.none { it.source == source } }
+                 .sortedByDescending { untouched && it == main }
+                 .map { LyricsSourceSetting(it, enabled = it != LyricsSource.YOUTUBE || (untouched && it == main)) }
+-        return (known + added).map { if (it.source == LyricsSource.SPOTIFY) it.copy(enabled = spotifyOn) else it }
++        // SimpMusic Fix: word-synced sources new to this list go on top, the rest at the bottom.
++        val top = added.filter { it.source in FIX_TOP_LYRICS_SOURCES }
++        val bottom = added.filter { it.source !in FIX_TOP_LYRICS_SOURCES }
++        return (top + known + bottom).map { if (it.source == LyricsSource.SPOTIFY) it.copy(enabled = spotifyOn) else it }
+     }
+ 
+     fun write(sources: List<LyricsSourceSetting>): String = sources.joinToString(",") { "${it.source.id}:${if (it.enabled) 1 else 0}" }
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLyricsHook.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLyricsHook.kt
+new file mode 100644
+index 0000000..252f5fd
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLyricsHook.kt
+@@ -0,0 +1,17 @@
++/*
++ * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
++ */
++
++package com.maxrave.domain.utils
++
++import com.maxrave.domain.data.model.lyrics.LyricsSource
++import com.maxrave.domain.data.model.metadata.Lyrics
++
++/**
++ * SimpMusic Fix: the app answers the lyrics sources it adds (LyricsPlus, lossless.wtf, lyrics.ovh).
++ * Null, or a null answer, means "not found here".
++ */
++object FixLyricsHook {
++    @Volatile
++    var provider: (suspend (source: LyricsSource, title: String, artist: String, durationSeconds: Int?) -> Lyrics?)? = null
++}

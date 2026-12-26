@@ -1555,4 +1555,7 @@
     <string name="cast_unreachable">Lost the connection to the TV or speaker</string>
     <string name="cast_incompatible">This FCast receiver needs a newer protocol version</string>
     <string name="cast_ended_in_background">Casting stopped while SimpMusic was in the background</string>
+    <string name="fix_lyrics_plus">LyricsPlus</string>
+    <string name="fix_lossless">lossless.wtf</string>
+    <string name="fix_lyrics_ovh">lyrics.ovh</string>
 </resources>

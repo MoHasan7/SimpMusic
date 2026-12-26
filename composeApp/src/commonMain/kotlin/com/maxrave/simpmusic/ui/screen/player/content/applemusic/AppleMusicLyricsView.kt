@@ -418,4 +418,7 @@ private fun appleMusicLyricsProviderText(lyricsData: NowPlayingScreenData.Lyrics
         LyricsProvider.KUGOU -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.kugou))
         LyricsProvider.NETEASE -> stringResource(Res.string.lyrics_provided_by, stringResource(Res.string.netease))
         LyricsProvider.AI -> ""
+        LyricsProvider.LYRICS_PLUS -> stringResource(Res.string.lyrics_provided_by, "LyricsPlus")
+        LyricsProvider.LOSSLESS -> stringResource(Res.string.lyrics_provided_by, "lossless.wtf")
+        LyricsProvider.LYRICS_OVH -> stringResource(Res.string.lyrics_provided_by, "lyrics.ovh")
     }
