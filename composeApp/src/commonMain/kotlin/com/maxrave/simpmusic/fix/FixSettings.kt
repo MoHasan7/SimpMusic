@@ -15,6 +15,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.logger.Logger
+import com.maxrave.simpmusic.fix.island.ISLAND_LYRICS_KEY
+import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_CAMERA
+import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_CENTRE
+import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_KEY
 import com.maxrave.simpmusic.fix.island.ISLAND_PREF_KEY
 import com.maxrave.simpmusic.fix.island.IslandSupport
 import com.maxrave.simpmusic.ui.component.SettingGroup
@@ -37,6 +41,10 @@ fun FixSettingsGroup(navController: NavController) {
         onPauseOrDispose { }
     }
     val canDraw = remember(resumes, islandOn) { IslandSupport.canDrawOverlays() }
+    val islandCamera by remember(dataStore) { dataStore.getString(ISLAND_POSITION_KEY).map { it == ISLAND_POSITION_CAMERA } }
+        .collectAsStateWithLifecycle(false)
+    val islandLyrics by remember(dataStore) { dataStore.getString(ISLAND_LYRICS_KEY).map { it == "TRUE" } }
+        .collectAsStateWithLifecycle(false)
 
     val recoSource by remember(dataStore) {
         dataStore.getString(com.maxrave.simpmusic.fix.spotify.RECO_PREF_KEY).map { it ?: com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE }
@@ -70,7 +78,7 @@ fun FixSettingsGroup(navController: NavController) {
                 subtitle =
                     when {
                         islandOn && !canDraw -> "Needs \"Display over other apps\". Tap here to allow it"
-                        else -> "A pill around the camera with the song playing, while SimpMusic is in the background"
+                        else -> "A small capsule at the top with the song playing, while SimpMusic is in the background. Tap it for controls, hold it to open the app"
                     },
                 badge = { NewBadgeFor(FixNew.ISLAND) },
                 onClick =
@@ -91,6 +99,37 @@ fun FixSettingsGroup(navController: NavController) {
                     }
                 ),
             )
+            if (islandOn) {
+                SettingItem(
+                    title = "Dynamic Island › Position",
+                    subtitle =
+                        if (islandCamera) {
+                            "Around camera: hugs the punch-hole, song on its right (tap for Centre)"
+                        } else {
+                            "Centre: top middle of the status bar, clear of the clock and icons (tap for Around camera)"
+                        },
+                    onClick = {
+                        scope.launch {
+                            val next = if (islandCamera) ISLAND_POSITION_CENTRE else ISLAND_POSITION_CAMERA
+                            dataStore.putString(ISLAND_POSITION_KEY, next)
+                            Logger.i("Fix/Island", "position set to $next")
+                        }
+                    },
+                )
+                SettingItem(
+                    title = "Live lyrics in island",
+                    subtitle = "Shows the current synced lyric line in the capsule (it gets wider while a line is shown)",
+                    switch = (
+                        islandLyrics to { on: Boolean ->
+                            scope.launch {
+                                dataStore.putString(ISLAND_LYRICS_KEY, if (on) "TRUE" else "FALSE")
+                                Logger.i("Fix/Island", "live lyrics ${if (on) "on" else "off"}")
+                            }
+                            Unit
+                        }
+                    ),
+                )
+            }
         }
     }
 }

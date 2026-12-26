@@ -18,3 +18,11 @@ expect object IslandSupport {
 
 /** The DataStore key of the Settings toggle ("TRUE" / "FALSE"). */
 const val ISLAND_PREF_KEY = "fix_dynamic_island"
+
+/** Where the island sits: [ISLAND_POSITION_CENTRE] (default) or [ISLAND_POSITION_CAMERA]. */
+const val ISLAND_POSITION_KEY = "fix_island_position"
+const val ISLAND_POSITION_CENTRE = "CENTRE"
+const val ISLAND_POSITION_CAMERA = "CAMERA"
+
+/** Whether the compact island shows the current synced lyric line ("TRUE" / "FALSE", off by default). */
+const val ISLAND_LYRICS_KEY = "fix_island_lyrics"
