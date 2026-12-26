@@ -9,7 +9,6 @@ package com.maxrave.simpmusic.fix.spotify
 import androidx.compose.ui.text.intl.Locale
 import androidx.lifecycle.viewModelScope
 import com.maxrave.domain.manager.DataStoreManager
-import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.PlayerEvent
 import com.maxrave.domain.repository.LyricsCanvasRepository
 import com.maxrave.logger.Logger
@@ -40,7 +39,6 @@ sealed interface SpotifyWrappedUiState {
 class SpotifyWrappedViewModel(
     private val lyricsCanvasRepository: LyricsCanvasRepository,
     private val dataStoreManager: DataStoreManager,
-    private val mediaPlayerHandler: MediaPlayerHandler,
 ) : BaseViewModel() {
     /** Whether the app's own music was playing when the stories opened (it resumes on close). */
     private var pausedAppPlayback = false
