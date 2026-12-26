@@ -1,0 +1,39 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+index 107a88e..148f1e3 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+@@ -784,6 +784,17 @@ internal class SongRepositoryImpl(
+ 
+     override fun getRelatedData(videoId: String): Flow<Resource<Pair<List<Track>, String?>>> =
+         flow {
++            // SimpMusic Fix: the app may answer with its own radio (Spotify); null or empty falls through.
++            val fixTracks =
++                com.maxrave.domain.utils.FixRadioHook.provider?.let { provide ->
++                    runCatching { provide(videoId) }
++                        .onFailure { Logger.e("Fix/Radio", "radio hook failed: ${it.message}") }
++                        .getOrNull()
++                }
++            if (!fixTracks.isNullOrEmpty()) {
++                emit(Resource.Success<Pair<List<Track>, String?>>(Pair(fixTracks, null)))
++                return@flow
++            }
+             runCatching {
+                 youTube
+                     .next(WatchEndpoint(videoId = videoId))
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixRadioHook.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixRadioHook.kt
+new file mode 100644
+index 0000000..0728be3
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixRadioHook.kt
+@@ -0,0 +1,11 @@
++package com.maxrave.domain.utils
++
++import com.maxrave.domain.data.model.browse.album.Track
++
++/**
++ * SimpMusic Fix: lets the app supply the songs that extend a radio/autoplay queue (e.g. from
++ * Spotify's radio). [provider] returns null or an empty list to leave it to YouTube Music.
++ */
++object FixRadioHook {
++    var provider: (suspend (videoId: String) -> List<Track>?)? = null
++}

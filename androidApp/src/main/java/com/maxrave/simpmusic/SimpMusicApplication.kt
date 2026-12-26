@@ -102,6 +102,8 @@ class SimpMusicApplication :
         }
         // SimpMusic Fix: the in-app Dynamic Island (Settings > SimpMusic Fix > Dynamic Island).
         com.maxrave.simpmusic.fix.island.DynamicIsland.install(this)
+        // SimpMusic Fix: optional Spotify-based "next songs" (Settings > SimpMusic Fix > Recommendations).
+        com.maxrave.simpmusic.fix.spotify.SpotifyRadio.install()
         // provide custom configuration
         val workConfig =
             Configuration

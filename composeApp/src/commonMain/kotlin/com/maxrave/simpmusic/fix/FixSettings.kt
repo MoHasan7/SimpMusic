@@ -38,7 +38,30 @@ fun FixSettingsGroup(navController: NavController) {
     }
     val canDraw = remember(resumes, islandOn) { IslandSupport.canDrawOverlays() }
 
+    val recoSource by remember(dataStore) {
+        dataStore.getString(com.maxrave.simpmusic.fix.spotify.RECO_PREF_KEY).map { it ?: com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE }
+    }.collectAsStateWithLifecycle(com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE)
+    val spotifySignedIn by remember(dataStore) { dataStore.spdc.map { it.isNotEmpty() } }.collectAsStateWithLifecycle(false)
+
     SettingGroup(title = "SimpMusic Fix") {
+        val spotifyReco = recoSource == com.maxrave.simpmusic.fix.spotify.RECO_SPOTIFY
+        SettingItem(
+            title = "Recommendations",
+            subtitle =
+                when {
+                    !spotifyReco -> "YouTube Music (tap to use Spotify's radio for the next songs)"
+                    spotifySignedIn -> "Spotify: next songs come from Spotify's radio, matched to YouTube Music"
+                    else -> "Spotify, but you are not signed in to Spotify, so YouTube Music is used"
+                },
+            onClick = {
+                scope.launch {
+                    val next =
+                        if (spotifyReco) com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE else com.maxrave.simpmusic.fix.spotify.RECO_SPOTIFY
+                    dataStore.putString(com.maxrave.simpmusic.fix.spotify.RECO_PREF_KEY, next)
+                    Logger.i("Fix/Radio", "recommendations source set to $next")
+                }
+            },
+        )
         if (IslandSupport.available) {
             SettingItem(
                 title = "Dynamic Island",
