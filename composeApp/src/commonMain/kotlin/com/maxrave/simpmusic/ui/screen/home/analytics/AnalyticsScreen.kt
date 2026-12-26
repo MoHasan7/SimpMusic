@@ -353,6 +353,9 @@ fun AnalyticsScreen(
         // Playlist. So does a landscape window whose panel is too narrow for two columns, such as
         // Desktop with the sidebar and Now Playing open beside it.
         val isPortrait = screenSizeInfo.wDP < screenSizeInfo.hDP || maxWidth < TWO_COLUMN_MIN_WIDTH
+        val fixDataStore = koinInject<com.maxrave.domain.manager.DataStoreManager>()
+        val spotifySignedIn by remember(fixDataStore) { fixDataStore.spdc.map { it.isNotEmpty() } }
+            .collectAsStateWithLifecycle(false)
         val listState = rememberLazyListState()
         LazyColumn(
             state = listState,
@@ -417,6 +420,21 @@ fun AnalyticsScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // SimpMusic Fix: Spotify's own Wrapped, shown whenever Spotify is signed in.
+            if (spotifySignedIn) {
+                item {
+                    com.maxrave.simpmusic.fix.spotify.SpotifyWrappedEntryCard(
+                        onClick = {
+                            navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.SpotifyWrappedDestination)
+                        },
+                        modifier =
+                            Modifier.padding(
+                                horizontal = if (isPortrait) CONTENT_INSET else LANDSCAPE_GUTTER + CONTENT_INSET,
+                            ),
+                    )
                 }
             }
 

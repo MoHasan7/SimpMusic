@@ -42,6 +42,8 @@ import com.maxrave.simpmusic.getPlatform
 import com.maxrave.simpmusic.ui.navigation.destination.home.AnalyticsDestination
 import com.maxrave.simpmusic.ui.navigation.destination.home.HomeDestination
 import com.maxrave.simpmusic.ui.navigation.destination.home.WrappedDestination
+import com.maxrave.simpmusic.ui.navigation.destination.home.SpotifyWrappedDestination
+import com.maxrave.simpmusic.fix.spotify.SpotifyWrappedScreen
 import com.maxrave.simpmusic.ui.theme.ForceDarkContent
 import com.maxrave.simpmusic.ui.navigation.destination.library.LibraryDestination
 import com.maxrave.simpmusic.ui.navigation.destination.library.MixForYouDestination
@@ -149,6 +151,16 @@ fun AppNavigationGraph(
                     // Deliberately not the fullscreen player's `showNavBar(true)` + open sheet:
                     // leaving the reel goes back to Analytics, and raising the Now Playing sheet
                     // over it would be a screen the user never asked for.
+                    showNavBar = { showNavBar(false) },
+                )
+            }
+        }
+        // SimpMusic Fix: Spotify's own Wrapped, full-bleed like the local reel.
+        screen<SpotifyWrappedDestination> {
+            ForceDarkContent {
+                SpotifyWrappedScreen(
+                    navController = navController,
+                    hideNavBar = hideNavBar,
                     showNavBar = { showNavBar(false) },
                 )
             }

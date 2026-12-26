@@ -2553,6 +2553,20 @@ fun SettingScreen(
                             }
                         },
                     )
+                    // SimpMusic Fix: Spotify's own Wrapped, read with this sign-in.
+                    SettingItem(
+                        title = "Spotify Wrapped",
+                        subtitle =
+                            if (spotifyLoggedIn) {
+                                "Your real Wrapped, straight from Spotify"
+                            } else {
+                                "Log in to Spotify above to open your Wrapped"
+                            },
+                        isEnable = spotifyLoggedIn,
+                        onClick = {
+                            navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.SpotifyWrappedDestination)
+                        },
+                    )
                     SettingItem(
                         title = stringResource(Res.string.enable_spotify_lyrics),
                         subtitle = stringResource(Res.string.spotify_lyrícs_info),

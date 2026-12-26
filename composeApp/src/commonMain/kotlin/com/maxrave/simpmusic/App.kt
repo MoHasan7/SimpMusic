@@ -561,7 +561,8 @@ fun App(
         // full-bleed reel, and the rail and the mini player would sit on top of the card the user
         // is meant to be reading — and on top of every card captured as a share image.
         isInFullscreen = navBackStackEntry?.destination?.hierarchy?.any {
-            it.hasRoute(FullscreenDestination::class) || it.hasRoute(WrappedDestination::class)
+            it.hasRoute(FullscreenDestination::class) || it.hasRoute(WrappedDestination::class) ||
+                it.hasRoute(com.maxrave.simpmusic.ui.navigation.destination.home.SpotifyWrappedDestination::class)
         } == true
     }
     LaunchedEffect(showAnalyticsTab) {
