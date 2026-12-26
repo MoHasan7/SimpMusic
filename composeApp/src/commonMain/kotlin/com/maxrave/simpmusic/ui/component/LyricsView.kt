@@ -455,6 +455,21 @@ fun LyricsView(
     dataStoreManager: DataStoreManager = koinInject(),
     romanizer: LyricsRomanizerRepository = koinInject(),
 ) {
+    // SimpMusic Fix: the Fluid lyrics view, on unless switched off in Settings › SimpMusic Fix.
+    val fluidOn by remember(dataStoreManager) {
+        dataStoreManager.getString(com.maxrave.simpmusic.fix.lyrics.FLUID_LYRICS_KEY)
+    }.collectAsStateWithLifecycle(null)
+    if (fluidOn != "FALSE") {
+        com.maxrave.simpmusic.fix.lyrics.FluidLyricsView(
+            lyricsData = lyricsData,
+            timeLine = timeLine,
+            onLineClick = onLineClick,
+            modifier = modifier,
+            compact = !showScrollShadows,
+            footerContent = footerContent,
+        )
+        return
+    }
     val listState = rememberLazyListState()
     // AMLL drops blur to zero while the user is scrolling by hand (resolveBlurLevel:
     // `if (this.scrollState.isTouchScrolled || isFocused) return 0`) — you are reading ahead at

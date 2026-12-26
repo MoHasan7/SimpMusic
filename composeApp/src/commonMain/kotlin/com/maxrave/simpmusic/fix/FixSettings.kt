@@ -49,6 +49,8 @@ fun FixSettingsGroup(navController: NavController) {
     val recoSource by remember(dataStore) {
         dataStore.getString(com.maxrave.simpmusic.fix.spotify.RECO_PREF_KEY).map { it ?: com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE }
     }.collectAsStateWithLifecycle(com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE)
+    val fluidLyrics by remember(dataStore) { dataStore.getString(com.maxrave.simpmusic.fix.lyrics.FLUID_LYRICS_KEY).map { it != "FALSE" } }
+        .collectAsStateWithLifecycle(true)
     val spotifySignedIn by remember(dataStore) { dataStore.spdc.map { it.isNotEmpty() } }.collectAsStateWithLifecycle(false)
 
     SettingGroup(title = "SimpMusic Fix") {
@@ -71,6 +73,19 @@ fun FixSettingsGroup(navController: NavController) {
                     Logger.i("Fix/Radio", "recommendations source set to $next")
                 }
             },
+        )
+        SettingItem(
+            title = "Fluid lyrics",
+            subtitle = "Big bold lines, word-by-word glow, soft blur and album colours, in the Now Playing card and full screen. Off: SimpMusic's own lyrics styles",
+            switch = (
+                fluidLyrics to { on: Boolean ->
+                    scope.launch {
+                        dataStore.putString(com.maxrave.simpmusic.fix.lyrics.FLUID_LYRICS_KEY, if (on) "TRUE" else "FALSE")
+                        Logger.i("Fix/Lyrics", "Fluid lyrics ${if (on) "on" else "off"}")
+                    }
+                    Unit
+                }
+            ),
         )
         if (IslandSupport.available) {
             SettingItem(
