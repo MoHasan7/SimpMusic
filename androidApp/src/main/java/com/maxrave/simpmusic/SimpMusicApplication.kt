@@ -100,6 +100,8 @@ class SimpMusicApplication :
             loadKoinModules(viewModelModule)
             loadKoinModules(carLightsModule)
         }
+        // SimpMusic Fix: the in-app Dynamic Island (Settings > SimpMusic Fix > Dynamic Island).
+        com.maxrave.simpmusic.fix.island.DynamicIsland.install(this)
         // provide custom configuration
         val workConfig =
             Configuration

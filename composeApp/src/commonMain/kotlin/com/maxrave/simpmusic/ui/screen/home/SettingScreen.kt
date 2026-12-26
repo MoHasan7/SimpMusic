@@ -3303,6 +3303,9 @@ fun SettingScreen(
                     )
                 }
             }
+            item(key = "simpmusic_fix") {
+                com.maxrave.simpmusic.fix.FixSettingsGroup(navController)
+            }
             item(key = "developer_option") {
                 SettingGroup(title = stringResource(Res.string.developer_option)) {
                     SettingItem(

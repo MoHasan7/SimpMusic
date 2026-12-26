@@ -1,0 +1,69 @@
+/*
+ * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
+ */
+
+package com.maxrave.simpmusic.fix
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.logger.Logger
+import com.maxrave.simpmusic.fix.island.ISLAND_PREF_KEY
+import com.maxrave.simpmusic.fix.island.IslandSupport
+import com.maxrave.simpmusic.ui.component.SettingGroup
+import com.maxrave.simpmusic.ui.component.SettingItem
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import org.koin.compose.koinInject
+
+/** SimpMusic Fix: the settings this build adds, in one group of their own. */
+@Composable
+fun FixSettingsGroup(navController: NavController) {
+    val dataStore = koinInject<DataStoreManager>()
+    val scope = rememberCoroutineScope()
+    val islandOn by remember(dataStore) { dataStore.getString(ISLAND_PREF_KEY).map { it == "TRUE" } }
+        .collectAsStateWithLifecycle(false)
+    // Re-read the permission each time Settings comes back, e.g. from the system permission screen.
+    var resumes by remember { mutableIntStateOf(0) }
+    LifecycleResumeEffect(Unit) {
+        resumes++
+        onPauseOrDispose { }
+    }
+    val canDraw = remember(resumes, islandOn) { IslandSupport.canDrawOverlays() }
+
+    SettingGroup(title = "SimpMusic Fix") {
+        if (IslandSupport.available) {
+            SettingItem(
+                title = "Dynamic Island",
+                subtitle =
+                    when {
+                        islandOn && !canDraw -> "Needs \"Display over other apps\". Tap here to allow it"
+                        else -> "A pill around the camera with the song playing, while SimpMusic is in the background"
+                    },
+                onClick =
+                    if (islandOn && !canDraw) {
+                        { IslandSupport.requestOverlayPermission() }
+                    } else {
+                        null
+                    },
+                switch = (
+                    islandOn to { on: Boolean ->
+                        scope.launch {
+                            dataStore.putString(ISLAND_PREF_KEY, if (on) "TRUE" else "FALSE")
+                            Logger.i("Fix/Island", "setting turned ${if (on) "on" else "off"}, overlay granted=${IslandSupport.canDrawOverlays()}")
+                            if (on && !IslandSupport.canDrawOverlays()) IslandSupport.requestOverlayPermission()
+                        }
+                        Unit
+                    }
+                ),
+            )
+        }
+    }
+}
