@@ -63,6 +63,8 @@ class RssFeedNotifyWork(
 
     override suspend fun doWork(): Result =
         withContext(Dispatchers.IO) {
+            // SimpMusic Fix: blog notifications are off at the source; never fetch the feed.
+            if (FIX_DISABLED) return@withContext Result.success()
             // Record nothing while notifications are off, so posts still inside the window
             // are shown once the user allows them instead of being marked as pushed unseen.
             if (!NotificationManagerCompat.from(applicationContext).areNotificationsEnabled()) {
@@ -193,6 +195,7 @@ class RssFeedNotifyWork(
     companion object {
         private const val TAG = "RssFeedNotifyWork"
         const val FEED_URL = "https://www.simpmusic.org/rss.xml"
+        private const val FIX_DISABLED = true
 
         // The only link form the old maxrave.dev feed served: https://maxrave.dev/articles/<slug>.
         private const val LEGACY_POST_URL = "https://maxrave.dev/articles/"

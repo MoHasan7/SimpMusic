@@ -478,6 +478,14 @@ fun HomeScreen(
     }
     LaunchedEffect(openAppTime, shareLyricsPermissions) {
         Logger.w("HomeScreen", "openAppTime: $openAppTime, shareLyricsPermissions: $shareLyricsPermissions")
+        // SimpMusic Fix: no review, share-lyrics, blog or GitHub-star prompts on launch.
+        if (FIX_NO_LAUNCH_PROMPTS) {
+            showReviewDialog = false
+            showFootgunsDialog = false
+            showRequestShareLyricsPermissions = false
+            showBlogPromoDialog = false
+            return@LaunchedEffect
+        }
         if (openAppTime >= 10 && openAppTime % 10 == 0 && openAppTime <= 50) {
             showReviewDialog = true
         } else if ((openAppTime == 1 || openAppTime % 15 == 0) && openAppTime <= 60 && !shareLyricsPermissions) {
@@ -1700,3 +1708,6 @@ fun ChartData(
         }
     }
 }
+
+/** SimpMusic Fix: the launch prompts (review, share lyrics, blog, star) are switched off. */
+private const val FIX_NO_LAUNCH_PROMPTS = true

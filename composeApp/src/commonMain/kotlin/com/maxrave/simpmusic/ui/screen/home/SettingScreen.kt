@@ -3280,7 +3280,8 @@ fun SettingScreen(
                             uriHandler.openUri("https://www.simpmusic.org/blogs")
                         },
                     )
-                    if (getPlatform() == Platform.Android || getPlatform() == Platform.iOS) {
+                    // SimpMusic Fix: blog notifications are removed, so their switch is hidden.
+                    if (false && (getPlatform() == Platform.Android || getPlatform() == Platform.iOS)) {
                         SettingItem(
                             title = stringResource(Res.string.blog_notification_title),
                             subtitle = stringResource(Res.string.blog_notification_description),

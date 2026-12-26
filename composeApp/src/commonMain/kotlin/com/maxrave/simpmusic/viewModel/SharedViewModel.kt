@@ -1145,18 +1145,12 @@ class SharedViewModel(
      * the whole settings file (the playback position is saved every few seconds), so only a change
      * to this block's own text gets through.
      */
-    fun cachedPromos(): Flow<List<Promo>> =
-        dataStoreManager
-            .getString(Promo.cacheKey(appIdentity.isDevBuild))
-            .distinctUntilChanged()
-            .map(::decodePromos)
+    // SimpMusic Fix: no developer promo banners.
+    fun cachedPromos(): Flow<List<Promo>> = kotlinx.coroutines.flow.flowOf(emptyList())
 
     /** The same block's entries placed under the lyrics, as it changes. */
-    fun cachedLyricsPromos(): Flow<List<LyricsPromo>> =
-        dataStoreManager
-            .getString(Promo.cacheKey(appIdentity.isDevBuild))
-            .distinctUntilChanged()
-            .map(::decodeLyricsPromos)
+    // SimpMusic Fix: no developer promo lines under the lyrics.
+    fun cachedLyricsPromos(): Flow<List<LyricsPromo>> = kotlinx.coroutines.flow.flowOf(emptyList())
 
     /** The ids of the launch banners this app version has already shown. */
     suspend fun shownPromos(): Set<String> = shownPromosFlow().first()

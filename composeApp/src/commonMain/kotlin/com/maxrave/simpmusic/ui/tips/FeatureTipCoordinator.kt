@@ -57,9 +57,9 @@ class FeatureTipCoordinator(
     val shown: StateFlow<Any?> = _shown
 
     private var ready = false
-    private var enabled = true
+    private var enabled = false
 
-    private val _tipsEnabled = MutableStateFlow(true)
+    private val _tipsEnabled = MutableStateFlow(false)
 
     /** Settings' "Show tips" switch. */
     val tipsEnabled: StateFlow<Boolean> = _tipsEnabled
@@ -86,7 +86,8 @@ class FeatureTipCoordinator(
 
     init {
         scope.launch {
-            enabled = dataStoreManager.getString(FeatureTipKeys.ENABLED).first() != DataStoreManager.FALSE
+            // SimpMusic Fix: tips are off unless turned on in Settings ("Show tips").
+            enabled = dataStoreManager.getString(FeatureTipKeys.ENABLED).first() == DataStoreManager.TRUE
             _tipsEnabled.value = enabled
             // Written by SharedViewModel before anything else reads the app version.
             baseline = dataStoreManager.getString(FeatureTipKeys.BASELINE).filterNotNull().first()

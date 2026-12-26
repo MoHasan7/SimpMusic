@@ -247,7 +247,10 @@ class MainActivity : AppCompatActivity() {
             ExistingPeriodicWorkPolicy.KEEP,
             request,
         )
-        lifecycleScope.launch {
+        // SimpMusic Fix: no blog RSS notifications. The worker is never scheduled and any old schedule
+        // is cancelled, so simpmusic.org/rss.xml is never fetched.
+        WorkManager.getInstance(this).cancelUniqueWork("Blog RSS Worker")
+        if (false) lifecycleScope.launch {
             dataStoreManager.blogNotificationEnabled.collect { enabled ->
                 if (enabled == DataStoreManager.TRUE) {
                     val rssRequest =
@@ -352,9 +355,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdate() {
-        if (viewModel.shouldCheckForUpdate()) {
-            viewModel.checkForUpdate()
-        }
+        // SimpMusic Fix: no automatic update check or update dialog at launch; it would offer the
+        // upstream SimpMusic release. Settings › Check for update still works by hand.
     }
 
     private fun putString(
