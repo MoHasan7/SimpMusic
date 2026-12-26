@@ -29,9 +29,11 @@ android {
             libs.versions.version.code
                 .get()
                 .toInt()
+        // SimpMusic Fix: <upstream version>-fix.<workflow run number> on the build server, e.g.
+        // 2.9.0-fix.16 (here and not in the version catalog, whose name the desktop MSI must parse).
         versionName =
             libs.versions.version.name
-                .get()
+                .get() + (System.getenv("GITHUB_RUN_NUMBER")?.let { "-fix.$it" } ?: "")
         vectorDrawables.useSupportLibrary = true
         multiDexEnabled = true
 

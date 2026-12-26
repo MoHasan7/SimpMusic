@@ -75,8 +75,7 @@ jobs:
           # Every build gets a higher versionCode than the last (100000 + this workflow's run number),
           # so Android installs it over the previous one as an update.
           sed -i "s|^version-code = \".*\"|version-code = \"$((100000 + GITHUB_RUN_NUMBER))\"|" gradle/libs.versions.toml
-          # A readable name: <upstream version>-fix.<run number>, e.g. 2.9.0-fix.16.
-          sed -i "s|^version-name = \"\(.*\)\"|version-name = \"\1-fix.$GITHUB_RUN_NUMBER\"|" gradle/libs.versions.toml
+          # versionName becomes <upstream version>-fix.<run number> in androidApp/build.gradle.kts.
           grep -n -E "^version-(code|name)" gradle/libs.versions.toml
           printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
 
