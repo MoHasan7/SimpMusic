@@ -121,6 +121,8 @@ android {
     }
     packaging {
         jniLibs.useLegacyPackaging = true
+        // SimpMusic Fix: rive-android and ffmpeg-kit both ship the NDK's libc++_shared.so.
+        jniLibs.pickFirsts += "lib/**/libc++_shared.so"
         jniLibs.excludes +=
             listOf(
                 "META-INF/META-INF/DEPENDENCIES",
