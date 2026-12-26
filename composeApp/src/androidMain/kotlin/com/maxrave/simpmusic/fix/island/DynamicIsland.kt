@@ -264,7 +264,7 @@ internal class IslandGeometry(
 /** One overlay window holding the island's Compose content, with the owners Compose needs. */
 internal class IslandHost(
     private val context: Context,
-    private val handler: MediaPlayerHandler,
+    private val playerHandler: MediaPlayerHandler,
     private val scope: CoroutineScope,
 ) : LifecycleOwner,
     SavedStateRegistryOwner {
@@ -308,7 +308,7 @@ internal class IslandHost(
             ComposeView(context).apply {
                 setContent {
                     IslandContent(
-                        handler = handler,
+                        handler = playerHandler,
                         geometry = geometry,
                         expanded = expanded.value,
                         scope = scope,
