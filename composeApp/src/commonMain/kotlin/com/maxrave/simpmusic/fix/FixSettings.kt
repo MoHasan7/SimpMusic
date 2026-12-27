@@ -16,7 +16,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.logger.Logger
+import com.maxrave.simpmusic.fix.island.ISLAND_ANCHOR_KEY
 import com.maxrave.simpmusic.fix.island.ISLAND_LYRICS_KEY
+import com.maxrave.simpmusic.fix.island.ISLAND_OFFSET_X_KEY
+import com.maxrave.simpmusic.fix.island.ISLAND_OFFSET_Y_KEY
+import com.maxrave.simpmusic.fix.island.ISLAND_TWO_LINE_KEY
 import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_BELOW
 import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_CAMERA
 import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_CENTRE
@@ -47,6 +51,15 @@ fun FixSettingsGroup(navController: NavController) {
         .collectAsStateWithLifecycle(null)
     val islandLyrics by remember(dataStore) { dataStore.getString(ISLAND_LYRICS_KEY).map { it != "FALSE" } }
         .collectAsStateWithLifecycle(true)
+    val islandTwoLine by remember(dataStore) { dataStore.getString(ISLAND_TWO_LINE_KEY).map { it == "TRUE" } }
+        .collectAsStateWithLifecycle(false)
+    val islandMoved by remember(dataStore) {
+        kotlinx.coroutines.flow.combine(
+            dataStore.getString(ISLAND_OFFSET_X_KEY),
+            dataStore.getString(ISLAND_OFFSET_Y_KEY),
+            dataStore.getString(ISLAND_ANCHOR_KEY),
+        ) { x, y, a -> (x?.toIntOrNull() ?: 0) != 0 || (y?.toIntOrNull() ?: 0) != 0 || !a.isNullOrEmpty() }
+    }.collectAsStateWithLifecycle(false)
     val accessibilityOn = remember(resumes, islandOn) { IslandSupport.accessibilityHostOn() }
     var showCalibration by remember { mutableStateOf(false) }
 
@@ -99,7 +112,7 @@ fun FixSettingsGroup(navController: NavController) {
                 subtitle =
                     when {
                         islandOn && !canDraw && !accessibilityOn -> "Needs \"Display over other apps\". Tap here to allow it"
-                        else -> "A black pill at the top with the song and its lyrics while SimpMusic is in the background. Tap for controls, hold to open the app"
+                        else -> "A black pill at the top with the song and its lyrics while SimpMusic is in the background (and for 10 minutes while paused). Tap for controls, drag to move it"
                     },
                 badge = { NewBadgeFor(FixNew.ISLAND) },
                 onClick =
@@ -163,6 +176,23 @@ fun FixSettingsGroup(navController: NavController) {
                     onClick = { showCalibration = true },
                 )
                 SettingItem(
+                    title = "Dynamic Island › Reset position",
+                    subtitle =
+                        if (islandMoved) {
+                            "You moved the island by dragging it. Tap to put it back at its spot"
+                        } else {
+                            "At its spot. Drag the pill to move it; it snaps to the camera or the top centre when close"
+                        },
+                    onClick = {
+                        scope.launch {
+                            dataStore.putString(ISLAND_OFFSET_X_KEY, "0")
+                            dataStore.putString(ISLAND_OFFSET_Y_KEY, "0")
+                            dataStore.putString(ISLAND_ANCHOR_KEY, "")
+                            Logger.i("Fix/Island", "position reset")
+                        }
+                    },
+                )
+                SettingItem(
                     title = "Live lyrics in island",
                     subtitle = "The current synced line, word by word, in the pill (it widens while a line is sung and shrinks back in instrumentals)",
                     switch = (
@@ -170,6 +200,19 @@ fun FixSettingsGroup(navController: NavController) {
                             scope.launch {
                                 dataStore.putString(ISLAND_LYRICS_KEY, if (on) "TRUE" else "FALSE")
                                 Logger.i("Fix/Island", "live lyrics ${if (on) "on" else "off"}")
+                            }
+                            Unit
+                        }
+                    ),
+                )
+                SettingItem(
+                    title = "Dynamic Island › Two-line lyrics",
+                    subtitle = "A line too long for the pill wraps onto a second line and the pill grows taller. Off: long lines scroll along with the words",
+                    switch = (
+                        islandTwoLine to { on: Boolean ->
+                            scope.launch {
+                                dataStore.putString(ISLAND_TWO_LINE_KEY, if (on) "TRUE" else "FALSE")
+                                Logger.i("Fix/Island", "two-line lyrics ${if (on) "on" else "off"}")
                             }
                             Unit
                         }

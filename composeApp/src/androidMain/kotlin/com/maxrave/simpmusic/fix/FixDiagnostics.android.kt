@@ -463,7 +463,7 @@ actual object FixDiagnostics {
 
             section("Dynamic Island")
             val prefs = readPreferences(context)
-            for (k in listOf(ISLAND_PREF_KEY, ISLAND_POSITION_KEY, ISLAND_LYRICS_KEY, ISLAND_CAL_X_KEY, ISLAND_CAL_Y_KEY, ISLAND_CAL_SIZE_KEY, ISLAND_CAL_CORNER_KEY)) {
+            for (k in listOf(ISLAND_PREF_KEY, ISLAND_POSITION_KEY, ISLAND_LYRICS_KEY, ISLAND_CAL_X_KEY, ISLAND_CAL_Y_KEY, ISLAND_CAL_SIZE_KEY, ISLAND_CAL_CORNER_KEY, "fix_island_offset_x", "fix_island_offset_y", "fix_island_anchor", "fix_island_two_line")) {
                 line(k, prefs[k] ?: "(unset)")
             }
             line("Calibration note", "x/y/size are tenths of a dp; corner is % of fully round")

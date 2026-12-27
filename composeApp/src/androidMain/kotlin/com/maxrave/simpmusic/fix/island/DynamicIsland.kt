@@ -48,10 +48,12 @@ import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
@@ -82,6 +84,7 @@ import org.koin.core.component.inject
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 internal enum class IslandPos { CAMERA, CENTRE, BELOW }
 
@@ -91,6 +94,25 @@ internal data class IslandCal(
     val dy: Float = 0f,
     val dSize: Float = 0f,
     val corner: Float = 100f,
+)
+
+/** Where the user dragged the island, in dp from its home spot; [centred] anchors it at the top centre. */
+internal data class IslandOffset(
+    val dx: Float = 0f,
+    val dy: Float = 0f,
+    val centred: Boolean = false,
+) {
+    val isHome: Boolean get() = !centred && abs(dx) < 0.05f && abs(dy) < 0.05f
+}
+
+/** Everything the window draws from that can change while it stays attached. */
+internal data class IslandLook(
+    val position: String?,
+    val lyrics: Boolean,
+    val cal: IslandCal,
+    val offset: IslandOffset,
+    val twoLine: Boolean,
+    val calibrating: Boolean,
 )
 
 object DynamicIsland : KoinComponent {
@@ -105,6 +127,9 @@ object DynamicIsland : KoinComponent {
     private val foreground = MutableStateFlow(false)
     private val recheck = MutableStateFlow(0)
     internal val calibrating = MutableStateFlow(false)
+
+    /** Set when the media notification was swiped away while paused; cleared when music plays again. */
+    private val notificationGone = MutableStateFlow(false)
     private var startedActivities = 0
     private var installed = false
     private var observing = false
@@ -112,26 +137,30 @@ object DynamicIsland : KoinComponent {
     private var host: IslandHost? = null
     private var shownWith: Want? = null
 
+    /** When music last played (elapsedRealtime); a paused island stays [PAUSED_KEEP_MS] after it. */
+    private var lastPlayingAt = 0L
+    private var wasPlaying = false
+
     /** The top cutout an activity's window last reported, for phones whose Display has none. */
     internal var activityCutout: Rect? = null
 
     private data class Want(
         val enabled: Boolean,
-        val position: String?,
-        val lyrics: Boolean,
-        val cal: IslandCal,
+        val look: IslandLook,
         val accessibility: Boolean,
-        val calibrating: Boolean,
         val foreground: Boolean,
         val playing: Boolean,
         val hasTrack: Boolean,
+        val notificationGone: Boolean,
     ) {
-        /** What the window is built from: a change here rebuilds it. */
-        val build get() = listOf(position, lyrics, cal, accessibility, calibrating)
+        /** What the window itself is made of: only a change here makes a new window. */
+        val build get() = listOf(accessibility)
+        val calibrating get() = look.calibrating
 
         fun describe() =
             "enabled=$enabled, in app=$foreground, playing=$playing, hasTrack=$hasTrack, accessibility=$accessibility, " +
-                "position=${position ?: "auto"}, lyrics=$lyrics, cal=$cal, calibrating=$calibrating"
+                "position=${look.position ?: "auto"}, lyrics=${look.lyrics}, cal=${look.cal}, offset=${look.offset}, twoLine=${look.twoLine}, " +
+                "calibrating=${look.calibrating}, notificationGone=$notificationGone"
     }
 
     /** Called once from Application.onCreate, after Koin has started. */
@@ -193,6 +222,8 @@ object DynamicIsland : KoinComponent {
 
     private fun tenths(v: String?): Float = (v?.toIntOrNull() ?: 0) / 10f
 
+    private fun pausedLeftMs(): Long = PAUSED_KEEP_MS - (SystemClock.elapsedRealtime() - lastPlayingAt)
+
     private fun observe() {
         scope.launch {
             val cal =
@@ -204,51 +235,100 @@ object DynamicIsland : KoinComponent {
                 ) { x, y, size, corner ->
                     IslandCal(tenths(x), tenths(y), tenths(size), (corner?.toFloatOrNull() ?: 100f).coerceIn(20f, 100f))
                 }
-            val settings =
+            val offset =
                 combine(
-                    dataStore.getString(ISLAND_PREF_KEY).map { it == "TRUE" },
+                    dataStore.getString(ISLAND_OFFSET_X_KEY),
+                    dataStore.getString(ISLAND_OFFSET_Y_KEY),
+                    dataStore.getString(ISLAND_ANCHOR_KEY),
+                ) { x, y, a -> IslandOffset(tenths(x), tenths(y), a == ISLAND_ANCHOR_CENTRE) }
+            val look =
+                combine(
                     dataStore.getString(ISLAND_POSITION_KEY),
                     dataStore.getString(ISLAND_LYRICS_KEY).map { it != "FALSE" },
                     cal,
-                    IslandAccessibilityService.connected,
-                ) { on, pos, lyrics, c, acc -> Want(on, pos, lyrics, c, acc, false, false, false, false) }
+                    offset,
+                    combine(dataStore.getString(ISLAND_TWO_LINE_KEY).map { it == "TRUE" }, calibrating) { two, cali -> two to cali },
+                ) { pos, lyrics, c, off, (two, cali) -> IslandLook(pos, lyrics, c, off, two, cali) }
             combine(
-                settings,
-                calibrating,
+                combine(dataStore.getString(ISLAND_PREF_KEY).map { it == "TRUE" }, look, IslandAccessibilityService.connected) { on, l, acc -> Triple(on, l, acc) },
                 foreground,
                 handler.controlState.map { it.isPlaying },
                 combine(handler.nowPlayingState.map { it.isNotEmpty() }, recheck) { has, _ -> has },
-            ) { set, cali, fg, playing, hasTrack ->
-                set.copy(calibrating = cali, foreground = fg, playing = playing, hasTrack = hasTrack)
+                notificationGone,
+            ) { (on, l, acc), fg, playing, hasTrack, gone ->
+                Want(on, l, acc, fg, playing, hasTrack, gone)
             }.distinctUntilChanged()
                 .collectLatest { want ->
                     // collectLatest cancels the delays below when the inputs change again, so a
                     // value that flaps (buffering, a re-emitting flow, the service reconnecting)
                     // never gets to attach or detach the window: only a state that holds does.
                     IslandLog.verbose("inputs", "inputs: ${want.describe()}")
-                    val show = want.calibrating || (want.enabled && !want.foreground && want.playing && want.hasTrack)
+                    val now = SystemClock.elapsedRealtime()
+                    if (want.playing || wasPlaying) lastPlayingAt = now
+                    wasPlaying = want.playing
+                    if (want.playing && notificationGone.value) notificationGone.value = false
+                    val outside = want.enabled && !want.foreground && want.hasTrack
+                    // Paused: the island stays (cover + pause sign) for 10 minutes, unless the queue
+                    // is cleared or the media notification is swiped away.
+                    val pausedKeep = outside && !want.playing && !want.notificationGone && pausedLeftMs() > 0
+                    val show = want.calibrating || (outside && want.playing) || pausedKeep
                     if (show) {
-                        val rebuild = host != null && shownWith?.build != want.build
-                        if (host == null || rebuild) delay(SHOW_STABLE_MS)
-                        if (rebuild) {
-                            IslandLog.event("rebuild", "rebuild #${++rebuilds}: settings changed ${shownWith?.build} -> ${want.build}")
-                            detach(want, animate = false, reason = "rebuild")
+                        val current = host
+                        when {
+                            current == null -> {
+                                delay(SHOW_STABLE_MS)
+                                attach(want)
+                            }
+                            shownWith?.build != want.build -> {
+                                delay(SHOW_STABLE_MS)
+                                IslandLog.event("rebuild", "rebuild #${++rebuilds}: window type changed ${shownWith?.build} -> ${want.build}")
+                                detach(want, animate = false, reason = "rebuild")
+                                attach(want)
+                            }
+                            else -> {
+                                // Settings, calibration, play/pause: the same window, updated in place.
+                                current.update(want.look)
+                                shownWith = want
+                            }
                         }
-                        attach(want)
+                        if (!want.calibrating && !want.playing && pausedKeep) {
+                            delay(pausedLeftMs().coerceAtLeast(0L))
+                            detach(want, animate = true, reason = "paused for ${PAUSED_KEEP_MS / 60_000} minutes")
+                        }
                     } else {
                         if (host != null) {
-                            // Turned off, opened the app, or calibration ended: go at once.
-                            val explicit = !want.enabled || want.foreground || (shownWith?.calibrating == true && !want.calibrating)
-                            when {
-                                explicit -> {}
-                                // Paused from the island itself: keep it a moment so play can be pressed again.
-                                want.hasTrack && !want.playing -> delay(PAUSE_GRACE_MS)
-                                else -> delay(HIDE_STABLE_MS)
-                            }
+                            // Turned off, opened the app, calibration ended, queue cleared or the
+                            // notification swiped away: go at once. Anything else must hold first.
+                            // (A song still loaded but not shown any more = paused for the full 10 minutes.)
+                            val immediate =
+                                !want.enabled || want.foreground || want.notificationGone ||
+                                    (want.hasTrack && !want.playing) ||
+                                    (shownWith?.calibrating == true && !want.calibrating)
+                            if (!immediate) delay(HIDE_STABLE_MS)
                         }
                         detach(want, animate = true, reason = hideReason(want))
                     }
                 }
+        }
+        // The media notification, while the island shows a paused song: swiped away = gone.
+        scope.launch {
+            var seen = false
+            while (isActive) {
+                delay(NOTIFICATION_POLL_MS)
+                val ctx = app ?: continue
+                if (host == null || calibrating.value) {
+                    seen = false
+                    continue
+                }
+                val has = hasMediaNotification(ctx) ?: continue
+                if (has) {
+                    seen = true
+                } else if (seen && !handler.controlState.value.isPlaying) {
+                    seen = false
+                    IslandLog.event("notif", "media notification dismissed while paused: hiding the island")
+                    notificationGone.value = true
+                }
+            }
         }
         // Which app is in front, as the accessibility service sees it: never used for visibility
         // (SimpMusic's own screens are known from its activities), only recorded while recording.
@@ -259,12 +339,24 @@ object DynamicIsland : KoinComponent {
         }
     }
 
+    /** Whether this app shows a media-style notification now, or null when Android cannot say. */
+    private fun hasMediaNotification(context: Context): Boolean? =
+        runCatching {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            nm.activeNotifications.any { sbn ->
+                val n = sbn.notification
+                n.extras?.containsKey(android.app.Notification.EXTRA_MEDIA_SESSION) == true ||
+                    n.category == android.app.Notification.CATEGORY_TRANSPORT
+            }
+        }.getOrNull()
+
     private fun hideReason(want: Want): String =
         when {
             !want.enabled && !want.calibrating -> "setting off"
             want.foreground -> "SimpMusic is open"
             !want.hasTrack -> "nothing queued"
-            !want.playing -> "paused (after ${PAUSE_GRACE_MS / 1000}s grace)"
+            want.notificationGone -> "notification dismissed"
+            !want.playing -> "paused for ${PAUSED_KEEP_MS / 60_000} minutes"
             else -> "?"
         }
 
@@ -305,10 +397,8 @@ object DynamicIsland : KoinComponent {
                         },
                     playerHandler = handler,
                     scope = scope,
-                    positionSetting = want.position,
-                    cal = want.cal,
-                    lyricsOn = want.lyrics,
-                    calibrating = want.calibrating,
+                    initialLook = want.look,
+                    onOffsetChosen = ::saveOffset,
                 ).also { it.show() }
             shownWith = want
             IslandLog.event(
@@ -340,6 +430,16 @@ object DynamicIsland : KoinComponent {
         }
     }
 
+    /** Saves where the user dropped the island (dp from home, tenths as text). */
+    private fun saveOffset(offset: IslandOffset) {
+        scope.launch {
+            dataStore.putString(ISLAND_OFFSET_X_KEY, (offset.dx * 10).roundToInt().toString())
+            dataStore.putString(ISLAND_OFFSET_Y_KEY, (offset.dy * 10).roundToInt().toString())
+            dataStore.putString(ISLAND_ANCHOR_KEY, if (offset.centred) ISLAND_ANCHOR_CENTRE else "")
+            IslandLog.event("moved", "island moved by hand: $offset${if (offset.isHome) " (home)" else ""}")
+        }
+    }
+
     internal fun openApp(context: Context) {
         runCatching {
             context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
@@ -349,7 +449,8 @@ object DynamicIsland : KoinComponent {
         }.onFailure { Logger.e(ISLAND_TAG, "could not open the app: ${it.message}") }
     }
 
-    private const val PAUSE_GRACE_MS = 6_000L
+    private const val PAUSED_KEEP_MS = 10 * 60_000L
+    private const val NOTIFICATION_POLL_MS = 3_000L
     private const val SHOW_STABLE_MS = 250L
     private const val HIDE_STABLE_MS = 1_500L
     internal const val LEAVE_MS = 260L
@@ -375,8 +476,14 @@ internal class IslandGeometry(
     val cal: IslandCal,
     /** True when drawn above the status bar (accessibility host). */
     val aboveStatusBar: Boolean,
+    /** Where the user dragged the pill. */
+    val offset: IslandOffset = IslandOffset(),
 ) {
     fun dp(v: Float): Float = v * density
+
+    /** The same geometry with the pill moved to [o]; nothing is measured again. */
+    fun withOffset(o: IslandOffset): IslandGeometry =
+        if (o == offset) this else IslandGeometry(screenWidth, screenHeight, density, statusBar, hole, position, cal, aboveStatusBar, o)
 
     /** The pill's height. */
     val pillH: Float =
@@ -393,68 +500,93 @@ internal class IslandGeometry(
             IslandPos.BELOW -> statusBar + dp(6f)
         }
 
+    /** True when the pill's left cap is the camera hole (Around camera, not moved). */
+    val aroundHole: Boolean get() = position == IslandPos.CAMERA && offset.isHome
+
     /** Corner radius for a shape of height [h]. */
     fun corner(h: Float): Float = h / 2f * (cal.corner / 100f)
+
+    /** The card's corner radius. */
+    val cardCorner: Float get() = dp(28f)
 
     val coverSize: Float get() = pillH * 0.72f
     val eqWidth: Float get() = dp(18f)
     val maxLyricWidth: Float get() = screenWidth * 0.60f
 
-    /** Room for the hole in the pill's left cap (Around camera). */
-    private val capW: Float get() = if (position == IslandPos.CAMERA) pillH else 0f
+    /** Room for the hole in the pill's left cap (Around camera, at home). */
+    private val capW: Float get() = if (aroundHole) pillH else 0f
 
     /** Fixed parts of the compact pill (everything but the lyric text). */
-    val fixedW: Float get() = capW + (if (position == IslandPos.CAMERA) dp(2f) else dp(6f)) + coverSize + dp(8f) + eqWidth + dp(10f)
+    val fixedW: Float get() = capW + (if (aroundHole) dp(2f) else (pillH - coverSize) / 2f) + coverSize + dp(8f) + eqWidth + dp(10f)
+
+    /** The widest a lyric line may be inside the pill. */
+    val maxTextW: Float get() = max(dp(40f), maxLyricWidth - fixedW - dp(8f))
+
+    /** A pill [w] x [h] at [top], placed at home or where the user dragged it, kept on screen. */
+    private fun place(
+        w: Float,
+        h: Float,
+        top: Float,
+        holeAnchored: Boolean,
+    ): RectF {
+        val dx = dp(offset.dx)
+        val dy = dp(offset.dy)
+        var left =
+            if (holeAnchored && hole != null && !offset.centred) {
+                hole.cx - pillH / 2 + dx
+            } else {
+                (screenWidth - w) / 2 + dx
+            }
+        var t = top + dy
+        if (!offset.isHome) {
+            left = left.coerceIn(0f, max(0f, screenWidth - w))
+            t = t.coerceIn(0f, max(0f, screenHeight * 0.5f - h))
+        }
+        return RectF(left, t, left + w, t + h)
+    }
 
     private fun pillAt(
         w: Float,
         h: Float = pillH,
-        top: Float = pillTop,
-    ): RectF =
-        if (position == IslandPos.CAMERA) {
-            val left = hole!!.cx - pillH / 2
-            RectF(left, top, left + w, top + h)
-        } else {
-            val left = (screenWidth - w) / 2
-            RectF(left, top, left + w, top + h)
-        }
+    ): RectF = place(w, h, pillTop, holeAnchored = position == IslandPos.CAMERA)
 
     /** Just around the hole (Around camera), a small capsule otherwise. */
-    fun resting(): RectF = if (position == IslandPos.CAMERA) pillAt(pillH + dp(22f)) else pillAt(max(dp(110f), fixedW))
+    fun resting(): RectF = if (aroundHole) pillAt(pillH + dp(22f)) else pillAt(max(dp(110f), fixedW))
 
-    /** Cover + equaliser, plus [textW] of lyric when one shows. */
-    fun compact(textW: Float): RectF {
+    /** Cover + equaliser, plus [textW] x [textH] of lyric when one shows (two lines make it taller). */
+    fun compact(
+        textW: Float,
+        textH: Float = 0f,
+    ): RectF {
         val w = min(if (textW > 0) fixedW + textW + dp(8f) else fixedW, max(maxLyricWidth, fixedW))
-        // Under the status bar ("Display over other apps"), a lyric pill drops below it.
+        // Under the status bar ("Display over other apps"), a lyric pill drops below it, centred.
         if (textW > 0 && !aboveStatusBar && position != IslandPos.BELOW) {
-            val h = dp(32f)
-            val top = statusBar + dp(6f)
-            return if (position == IslandPos.CAMERA) {
-                val left = max(dp(8f), hole!!.cx - pillH / 2)
-                RectF(left, top, left + w, top + h)
-            } else {
-                val left = (screenWidth - w) / 2
-                RectF(left, top, left + w, top + h)
-            }
+            val h = max(dp(32f), textH + dp(10f))
+            return place(w, h, statusBar + dp(6f), holeAnchored = false)
         }
-        return pillAt(w)
+        val h = max(pillH, if (textH > 0) textH + dp(12f) else 0f)
+        return pillAt(w, h)
     }
 
+    /** The card: centred on the screen with equal margins, just below the status bar / pill. */
     fun expanded(): RectF {
-        val w = min(screenWidth - dp(16f), dp(400f))
+        val w = min(screenWidth - dp(24f), dp(420f))
         val left = (screenWidth - w) / 2
-        val top = if (aboveStatusBar) max(dp(4f), pillTop) else statusBar + dp(6f)
-        return RectF(left, top, left + w, top + dp(176f))
+        val pillBottom = pillAt(fixedW).bottom.coerceAtMost(screenHeight * 0.4f)
+        val top = if (aboveStatusBar) max(statusBar.toFloat(), pillBottom) + dp(6f) else statusBar + dp(6f)
+        return RectF(left, top, left + w, top + dp(CARD_H_DP))
     }
 
     companion object {
         const val RIM_DP = 4f
+        const val CARD_H_DP = 188f
 
         fun measure(
             context: Context,
             positionSetting: String?,
             cal: IslandCal,
             aboveStatusBar: Boolean,
+            offset: IslandOffset = IslandOffset(),
         ): IslandGeometry {
             val metrics = context.resources.displayMetrics
             val density = metrics.density
@@ -486,12 +618,12 @@ internal class IslandGeometry(
                     ISLAND_POSITION_BELOW -> IslandPos.BELOW
                     else -> auto
                 }
-            val g = IslandGeometry(sw, bounds.height(), density, statusBar, hole, position, cal, aboveStatusBar)
+            val g = IslandGeometry(sw, bounds.height(), density, statusBar, hole, position, cal, aboveStatusBar, offset)
             IslandLog.event(
                 "geometry",
                 "geometry: screen ${sw}x${bounds.height()}px, density $density, status bar ${statusBar}px, " +
                     "hole ${raw?.let { "(${it.cx.toInt()},${it.cy.toInt()}) r=${it.r.toInt()} from ${it.source}" } ?: "none"}, " +
-                    "calibration $cal, position $position (setting ${positionSetting ?: "auto"}), pill h=${g.pillH.toInt()}px top=${g.pillTop.toInt()}px, " +
+                    "calibration $cal, position $position (setting ${positionSetting ?: "auto"}), pill h=${g.pillH.toInt()}px top=${g.pillTop.toInt()}px, offset $offset, " +
                     "host ${if (aboveStatusBar) "accessibility" else "overlay"}",
             )
             return g
@@ -599,10 +731,8 @@ internal class IslandHost(
     private val windowType: Int,
     private val playerHandler: MediaPlayerHandler,
     private val scope: CoroutineScope,
-    private val positionSetting: String?,
-    private val cal: IslandCal,
-    private val lyricsOn: Boolean,
-    private val calibrating: Boolean,
+    initialLook: IslandLook,
+    private val onOffsetChosen: (IslandOffset) -> Unit,
 ) : LifecycleOwner,
     SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -612,12 +742,28 @@ internal class IslandHost(
 
     private val aboveStatusBar = windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val geometry = mutableStateOf(IslandGeometry.measure(context, positionSetting, cal, aboveStatusBar))
+    private val look = mutableStateOf(initialLook)
+
+    /** Measured before the window is added: the first frame is already in the right place. */
+    private val geometry =
+        mutableStateOf(IslandGeometry.measure(context, initialLook.position, initialLook.cal, aboveStatusBar, initialLook.offset))
     private val expanded = mutableStateOf(false)
+    private val dragging = mutableStateOf(false)
     val leaving = mutableStateOf(false)
 
-    /** The window's rect in screen px; the content draws the island inside it at an offset. */
+    /** False until the window has been laid out where it was asked to be; the island stays invisible till then. */
+    private val ready = mutableStateOf(false)
+
+    /** The window's rect in screen px, as asked; the content draws the island inside it at an offset. */
     private val windowRect = mutableStateOf(Rect())
+
+    /** Where the window really is on screen (top-left, px), read back after each layout. */
+    private val origin = mutableStateOf(IntOffset(0, 0))
+
+    /** A shift the system applied to the window that is corrected for (asked minus got). */
+    private var shiftX = 0
+    private var shiftY = 0
+    private var corrections = 0
 
     /** Hidden while the status bar is hidden (fullscreen video, games) or in landscape. */
     private val hidden = mutableStateOf(false)
@@ -643,11 +789,21 @@ internal class IslandHost(
                 } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
+                // No system window animation: the island animates itself (scale/fade from the hole),
+                // and a system "move" animation would slide it in from elsewhere.
+                windowAnimations = 0
+                runCatching {
+                    val f = WindowManager.LayoutParams::class.java.getField("privateFlags")
+                    // PRIVATE_FLAG_NO_MOVE_ANIMATION = 0x40
+                    f.setInt(this, f.getInt(this) or 0x40)
+                }
                 title = "SimpMusic Fix island"
             }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private var pendingShrink: Runnable? = null
+    private var pendingCheck: Runnable? = null
+    private var revealTimeout: Runnable? = null
     private var sampler: Job? = null
     private var resizes = 0
     private var hides = 0
@@ -664,16 +820,20 @@ internal class IslandHost(
         )
     }
 
+    private fun setParams(r: Rect) {
+        params.x = r.left + shiftX
+        params.y = r.top + shiftY
+        params.width = r.width().coerceAtLeast(1)
+        params.height = r.height().coerceAtLeast(1)
+    }
+
     private fun applyWindow(
         r: Rect,
         why: String,
     ) {
         if (r == windowRect.value) return
         windowRect.value = r
-        params.x = r.left
-        params.y = r.top
-        params.width = r.width().coerceAtLeast(1)
-        params.height = r.height().coerceAtLeast(1)
+        setParams(r)
         resizes++
         IslandLog.verbose("resize", "window $why #$resizes -> ${r.toShortString()}")
         root?.let { runCatching { windowManager.updateViewLayout(it, params) } }
@@ -691,6 +851,12 @@ internal class IslandHost(
         val want = padded(rect)
         pendingShrink?.let { mainHandler.removeCallbacks(it) }
         pendingShrink = null
+        if (dragging.value) {
+            // Being dragged: the window simply follows the pill (touches are read in screen
+            // coordinates, so moving the window under the finger does not disturb the drag).
+            applyWindow(want, "drag")
+            return
+        }
         val cur = windowRect.value
         if (cur.isEmpty || !cur.contains(want)) {
             val grown = if (cur.isEmpty) Rect(want) else Rect(cur).apply { union(want) }
@@ -700,9 +866,67 @@ internal class IslandHost(
             pendingShrink =
                 Runnable {
                     pendingShrink = null
-                    if (root != null) applyWindow(want, "settle")
+                    if (root != null && !dragging.value) applyWindow(want, "settle")
                 }.also { mainHandler.postDelayed(it, SHRINK_SETTLE_MS) }
         }
+    }
+
+    /**
+     * Reads where the window really landed. The content always draws relative to that, and when
+     * the system put the window somewhere else than asked (and it stays there), the window is
+     * moved by the difference, so the card can never end up off-centre or cut off at an edge.
+     */
+    private fun checkPlacement() {
+        val f = root ?: return
+        val loc = IntArray(2)
+        f.getLocationOnScreen(loc)
+        val got = IntOffset(loc[0], loc[1])
+        if (got != origin.value) origin.value = got
+        val asked = windowRect.value
+        val sized = f.width == params.width && f.height == params.height
+        val dx = loc[0] - asked.left
+        val dy = loc[1] - asked.top
+        if (sized && abs(dx) <= 1 && abs(dy) <= 1) {
+            reveal("placed")
+            return
+        }
+        if (!sized) return
+        // Possibly a stale read during a relayout: look again shortly, correct only if it holds.
+        pendingCheck?.let { mainHandler.removeCallbacks(it) }
+        pendingCheck =
+            Runnable {
+                pendingCheck = null
+                val r = root ?: return@Runnable
+                val l2 = IntArray(2)
+                r.getLocationOnScreen(l2)
+                val a2 = windowRect.value
+                val dx2 = l2[0] - a2.left
+                val dy2 = l2[1] - a2.top
+                if ((abs(dx2) > 1 || abs(dy2) > 1) && r.width == params.width && r.height == params.height) {
+                    IslandLog.event(
+                        "placement",
+                        "window placed at (${l2[0]},${l2[1]}) but asked for (${a2.left},${a2.top}): shift ($dx2,$dy2), correction #${corrections + 1}",
+                        minGapMs = 2_000,
+                    )
+                    if (corrections < MAX_CORRECTIONS) {
+                        corrections++
+                        shiftX -= dx2
+                        shiftY -= dy2
+                        setParams(a2)
+                        runCatching { windowManager.updateViewLayout(r, params) }
+                    }
+                }
+                reveal("placement checked")
+            }.also { mainHandler.postDelayed(it, PLACEMENT_RECHECK_MS) }
+    }
+
+    private fun reveal(why: String) {
+        if (ready.value) return
+        revealTimeout?.let { mainHandler.removeCallbacks(it) }
+        revealTimeout = null
+        root?.alpha = 1f
+        ready.value = true
+        IslandLog.verbose("reveal", "revealed ($why) at ${origin.value}, window ${windowRect.value.toShortString()}")
     }
 
     /**
@@ -747,7 +971,7 @@ internal class IslandHost(
 
     private fun updateHidden(cause: String) {
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val hide = !calibrating && (landscape || !statusBarVisible)
+        val hide = !look.value.calibrating && (landscape || !statusBarVisible)
         if (hide != hidden.value) {
             hidden.value = hide
             if (hide) hides++ else shows++
@@ -770,12 +994,67 @@ internal class IslandHost(
         }
     }
 
+    /** Settings, calibration or the saved position changed: the same window takes them. */
+    fun update(l: IslandLook) {
+        val old = look.value
+        if (l == old) return
+        look.value = l
+        if (old.position != l.position || old.cal != l.cal) {
+            geometry.value = IslandGeometry.measure(context, l.position, l.cal, aboveStatusBar, l.offset)
+        } else if (!dragging.value) {
+            geometry.value = geometry.value.withOffset(l.offset)
+        }
+        if (l.calibrating) expanded.value = false
+        updateHidden("settings changed")
+    }
+
+    private fun onDrag(
+        dxPx: Float,
+        dyPx: Float,
+    ) {
+        val g = geometry.value
+        val o = g.offset
+        if (!dragging.value) {
+            dragging.value = true
+            expanded.value = false
+        }
+        geometry.value = g.withOffset(o.copy(dx = o.dx + dxPx / g.density, dy = o.dy + dyPx / g.density))
+    }
+
+    /** Dropped at [rect] (screen px): snaps to the camera hole or the top centre when near, then saves. */
+    private fun onDragEnd(rect: RectF) {
+        if (!dragging.value) return
+        val g = geometry.value
+        val near = g.dp(SNAP_DP)
+        val hole = g.hole
+        val sw = g.screenWidth.toFloat()
+        val chosen =
+            when {
+                g.position == IslandPos.CAMERA && hole != null &&
+                    abs(rect.left + g.pillH / 2 - hole.cx) < near && abs(rect.top - g.pillTop) < near -> IslandOffset()
+                abs(rect.centerX() - sw / 2) < near && abs(rect.top - g.pillTop) < near ->
+                    if (g.position == IslandPos.CAMERA) IslandOffset(centred = true) else IslandOffset()
+                else -> {
+                    val dyPx = (rect.top - g.pillTop).let { if (abs(it) < g.dp(10f)) 0f else it }
+                    if (g.position == IslandPos.CAMERA && hole != null && !g.offset.centred) {
+                        IslandOffset(dx = (rect.left - (hole.cx - g.pillH / 2)) / g.density, dy = dyPx / g.density)
+                    } else {
+                        IslandOffset(dx = (rect.centerX() - sw / 2) / g.density, dy = dyPx / g.density, centred = g.offset.centred)
+                    }
+                }
+            }
+        geometry.value = g.withOffset(chosen)
+        dragging.value = false
+        look.value = look.value.copy(offset = chosen)
+        onOffsetChosen(chosen)
+    }
+
     /** The window and island state, for the logs and the diagnostics report. */
     fun describe(): String =
-        "host ${if (aboveStatusBar) "accessibility" else "overlay"}, window ${windowRect.value.toShortString()}, " +
-            "shape ${lastTarget?.let { "[${it.left.toInt()},${it.top.toInt()}][${it.right.toInt()},${it.bottom.toInt()}]" } ?: "-"}, " +
+        "host ${if (aboveStatusBar) "accessibility" else "overlay"}, window ${windowRect.value.toShortString()}, origin ${origin.value}, " +
+            "shift ($shiftX,$shiftY), shape ${lastTarget?.let { "[${it.left.toInt()},${it.top.toInt()}][${it.right.toInt()},${it.bottom.toInt()}]" } ?: "-"}, " +
             "statusBarVisible=$statusBarVisible, hidden=${hidden.value}, expanded=${expanded.value}, position=${geometry.value.position}, " +
-            "resizes=$resizes hides=$hides shows=$shows"
+            "offset=${geometry.value.offset}, ready=${ready.value}, resizes=$resizes hides=$hides shows=$shows"
 
     fun show() {
         savedStateController.performRestore(null)
@@ -783,20 +1062,24 @@ internal class IslandHost(
         val compose =
             ComposeView(context).apply {
                 setContent {
+                    val l = look.value
                     IslandContent(
                         handler = playerHandler,
                         geometry = geometry.value,
-                        window = windowRect.value,
+                        origin = origin.value,
                         expanded = expanded.value,
                         hidden = hidden.value,
                         leaving = leaving.value,
-                        lyricsOn = lyricsOn,
-                        calibrating = calibrating,
+                        ready = ready.value,
+                        dragging = dragging.value,
+                        lyricsOn = l.lyrics,
+                        twoLine = l.twoLine,
+                        calibrating = l.calibrating,
                         scope = scope,
                         cover = ::cover,
-                        onTap = { if (!calibrating) expanded.value = !expanded.value },
+                        onTap = { if (!look.value.calibrating && !dragging.value) expanded.value = !expanded.value },
                         onCollapse = { expanded.value = false },
-                        onLongPress = {
+                        onOpenApp = {
                             expanded.value = false
                             DynamicIsland.openApp(context)
                         },
@@ -805,17 +1088,84 @@ internal class IslandHost(
             }
         val frame =
             object : FrameLayout(context) {
+                private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+                private var tracking = false
+                private var moving = false
+                private var downX = 0f
+                private var downY = 0f
+                private var lastX = 0f
+                private var lastY = 0f
+
+                /** Whether a touch at screen ([x], [y]) is on the compact pill itself. */
+                private fun onPill(
+                    x: Float,
+                    y: Float,
+                ): Boolean {
+                    val r = lastTarget ?: return false
+                    val m = geometry.value.dp(6f)
+                    return x >= r.left - m && x <= r.right + m && y >= r.top - m && y <= r.bottom + m
+                }
+
+                // Dragging the pill moves it (in screen coordinates, read here, before Compose);
+                // a touch that does not move is passed on to Compose as a tap (expand).
                 override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                    if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                        if (expanded.value) expanded.value = false
-                        return false
+                    when (event.actionMasked) {
+                        MotionEvent.ACTION_OUTSIDE -> {
+                            if (expanded.value) expanded.value = false
+                            return false
+                        }
+                        MotionEvent.ACTION_DOWN -> {
+                            tracking = !expanded.value && !look.value.calibrating && !hidden.value && onPill(event.rawX, event.rawY)
+                            moving = false
+                            downX = event.rawX
+                            downY = event.rawY
+                            lastX = downX
+                            lastY = downY
+                        }
+                        MotionEvent.ACTION_MOVE -> {
+                            if (tracking && !moving && kotlin.math.hypot(event.rawX - downX, event.rawY - downY) > slop) {
+                                moving = true
+                                // Compose's tap is cancelled: this touch is a drag now.
+                                val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                                super.dispatchTouchEvent(cancel)
+                                cancel.recycle()
+                                IslandLog.verbose("drag", "drag started at (${downX.toInt()},${downY.toInt()})")
+                            }
+                            if (moving) {
+                                onDrag(event.rawX - lastX, event.rawY - lastY)
+                                lastX = event.rawX
+                                lastY = event.rawY
+                                return true
+                            }
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            val wasMoving = moving
+                            tracking = false
+                            moving = false
+                            if (wasMoving) {
+                                lastTarget?.let { onDragEnd(RectF(it)) } ?: run { dragging.value = false }
+                                return true
+                            }
+                        }
                     }
                     return super.dispatchTouchEvent(event)
                 }
 
+                override fun onLayout(
+                    changed: Boolean,
+                    left: Int,
+                    top: Int,
+                    right: Int,
+                    bottom: Int,
+                ) {
+                    super.onLayout(changed, left, top, right, bottom)
+                    checkPlacement()
+                }
+
                 override fun onConfigurationChanged(newConfig: Configuration?) {
                     super.onConfigurationChanged(newConfig)
-                    geometry.value = IslandGeometry.measure(context, positionSetting, cal, aboveStatusBar)
+                    val l = look.value
+                    geometry.value = IslandGeometry.measure(context, l.position, l.cal, aboveStatusBar, l.offset)
                     updateHidden("configuration changed")
                 }
             }
@@ -829,18 +1179,17 @@ internal class IslandHost(
         frame.setViewTreeLifecycleOwner(this)
         frame.setViewTreeSavedStateRegistryOwner(this)
         frame.addView(compose)
+        // Invisible until the first layout lands where it was asked (see checkPlacement).
+        frame.alpha = 0f
         root = frame
         // Starts at the resting shape; the content covers whatever it grows into.
-        val start = geometry.value.resting()
-        val m = (6 * geometry.value.density).toInt()
-        val r = Rect((start.left.toInt() - m).coerceAtLeast(0), (start.top.toInt() - m).coerceAtLeast(0), start.right.toInt() + m, start.bottom.toInt() + m)
+        val r = padded(geometry.value.resting())
         windowRect.value = r
-        params.x = r.left
-        params.y = r.top
-        params.width = r.width()
-        params.height = r.height()
+        origin.value = IntOffset(r.left, r.top)
+        setParams(r)
         statusBarVisible = readStatusBarVisible() ?: true
         windowManager.addView(frame, params)
+        revealTimeout = Runnable { reveal("timeout") }.also { mainHandler.postDelayed(it, REVEAL_TIMEOUT_MS) }
         updateHidden("shown")
         startSampler()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
@@ -850,8 +1199,10 @@ internal class IslandHost(
     fun dismiss() {
         sampler?.cancel()
         sampler = null
-        pendingShrink?.let { mainHandler.removeCallbacks(it) }
+        listOfNotNull(pendingShrink, pendingCheck, revealTimeout).forEach { mainHandler.removeCallbacks(it) }
         pendingShrink = null
+        pendingCheck = null
+        revealTimeout = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         root?.let { windowManager.removeViewImmediate(it) }
         root = null
@@ -862,5 +1213,9 @@ internal class IslandHost(
         const val SAMPLE_MS = 250L
         const val HIDE_AFTER_MS = 700L
         const val SHOW_AFTER_MS = 300L
+        const val PLACEMENT_RECHECK_MS = 300L
+        const val REVEAL_TIMEOUT_MS = 600L
+        const val MAX_CORRECTIONS = 4
+        const val SNAP_DP = 22f
     }
 }

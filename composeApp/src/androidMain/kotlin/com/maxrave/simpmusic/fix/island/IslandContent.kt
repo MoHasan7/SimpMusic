@@ -5,12 +5,12 @@
  * hairline edge in the album's colour. Compact: crisp round cover and bright equaliser bars, and
  * the current lyric line (word sweep, fade between lines) widening the pill when there is one. A
  * tap morphs it into a card with a blurred cover wash, a glowing seek bar and controls. It scales
- * and fades in from the camera hole and back into it.
+ * and fades in from the camera hole and back into it. Drag the pill to move it; the card has like,
+ * previous / play / next and Open app.
  */
 
 package com.maxrave.simpmusic.fix.island
 
-import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import androidx.compose.animation.AnimatedContent
@@ -103,9 +103,22 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.koin.mp.KoinPlatform.getKoin
 import kotlin.math.roundToInt
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.style.ResolvedTextDirection
+import androidx.compose.ui.unit.Constraints
+import com.maxrave.simpmusic.ui.icon.Favorite
+import com.maxrave.simpmusic.ui.icon.FavoriteBorder
+import com.maxrave.simpmusic.ui.icon.OpenInNew
+import kotlin.math.max
 
 private val FALLBACK_TINT = Color(0xFF8AB4F8)
 private val CALIBRATION_RED = Color(0xFFFF3B30)
+private val LIKED_RED = Color(0xFFFF4D6D)
 private val LYRIC_STYLE = TextStyle(fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
 
 private fun clock(ms: Long): String {
@@ -155,25 +168,159 @@ private fun sweep(
 
 private fun RectF.toKey() = "${left.roundToInt()},${top.roundToInt()},${right.roundToInt()},${bottom.roundToInt()}"
 
+/** How the pill shows its line of text. */
+private enum class TextMode {
+    /** The whole line fits: shown as it is, with the word sweep. */
+    FIT,
+
+    /** Two-line lyrics on and the line fits in two lines: the pill grows taller. */
+    TWO_LINES,
+
+    /** Word-timed line too wide: a window that scrolls with the word being sung. */
+    WINDOW,
+
+    /** Line-timed line too wide: pieces that fit, one after another across the line's time. */
+    CHUNKS,
+
+    /** No synced lyrics (only plain text): title — artist. */
+    INFO,
+}
+
+private class Chunk(
+    val text: String,
+    val start: Long,
+    val end: Long,
+)
+
+private class PillText(
+    val key: String,
+    val mode: TextMode,
+    /** The width (px) the pill keeps for the text. */
+    val width: Float,
+    /** The text's height (px) when it is taller than one line, else 0. */
+    val height: Float,
+    val text: String,
+    val single: TextLayoutResult? = null,
+    val wordStarts: IntArray? = null,
+    val lines: Pair<String, String>? = null,
+    val chunks: List<Chunk>? = null,
+)
+
+private fun layoutPillText(
+    measurer: TextMeasurer,
+    lyric: LyricNow?,
+    info: String?,
+    maxW: Float,
+    minW: Float,
+    twoLine: Boolean,
+): PillText? {
+    val text = lyric?.text ?: info ?: return null
+    val single = measurer.measure(text, LYRIC_STYLE, maxLines = 1, softWrap = false)
+    val w = single.size.width.toFloat()
+    if (lyric == null) return PillText("info:$text", TextMode.INFO, w.coerceIn(minW, maxW), 0f, text)
+    if (w <= maxW) return PillText(lyric.key, TextMode.FIT, w.coerceAtLeast(minW), 0f, text)
+    if (twoLine) {
+        val two =
+            measurer.measure(
+                text,
+                LYRIC_STYLE,
+                maxLines = 2,
+                softWrap = true,
+                constraints = Constraints(maxWidth = maxW.toInt().coerceAtLeast(1)),
+            )
+        if (!two.hasVisualOverflow && two.lineCount == 2) {
+            val l1 = text.substring(0, two.getLineEnd(0, visibleEnd = true)).trim()
+            val l2 = text.substring(two.getLineStart(1)).trim()
+            val lw = max(two.getLineRight(0) - two.getLineLeft(0), two.getLineRight(1) - two.getLineLeft(1))
+            return PillText(lyric.key, TextMode.TWO_LINES, lw.coerceAtLeast(minW), two.size.height.toFloat(), text, lines = l1 to l2)
+        }
+    }
+    val words = lyric.words
+    val rtl = single.getParagraphDirection(0) == ResolvedTextDirection.Rtl
+    if (!rtl && words != null && words.size > 1) {
+        var cursor = 0
+        val starts =
+            IntArray(words.size) { i ->
+                val at = text.indexOf(words[i].text, cursor).let { if (it < 0) cursor else it }
+                cursor = (at + words[i].text.length).coerceAtMost(text.length)
+                at
+            }
+        return PillText(lyric.key, TextMode.WINDOW, maxW, 0f, text, single = single, wordStarts = starts)
+    }
+    // Pieces that fit, each shown for a share of the line's time in proportion to its letters.
+    val pieces = ArrayList<String>()
+    var cur = ""
+    for (t in text.split(' ').filter { it.isNotEmpty() }) {
+        val cand = if (cur.isEmpty()) t else "$cur $t"
+        if (cur.isNotEmpty() && measurer.measure(cand, LYRIC_STYLE, maxLines = 1, softWrap = false).size.width > maxW) {
+            pieces += cur
+            cur = t
+        } else {
+            cur = cand
+        }
+    }
+    if (cur.isNotEmpty()) pieces += cur
+    if (pieces.isEmpty()) return PillText(lyric.key, TextMode.FIT, maxW, 0f, text)
+    val total = pieces.sumOf { it.length }.coerceAtLeast(1)
+    val dur = (lyric.end - lyric.start).coerceAtLeast(1L)
+    var t0 = lyric.start
+    val chunks =
+        pieces.mapIndexed { i, c ->
+            val s = t0
+            t0 += dur * c.length / total
+            Chunk(c, s, if (i == pieces.lastIndex) lyric.end else t0)
+        }
+    val widest =
+        pieces.maxOf { measurer.measure(it, LYRIC_STYLE, maxLines = 1, softWrap = false).size.width.toFloat() }
+    return PillText(lyric.key, TextMode.CHUNKS, widest.coerceIn(minW, maxW), 0f, text, chunks = chunks)
+}
+
+/** Where the singing is, in px along the line, from the word times. */
+private fun sungX(
+    layout: TextLayoutResult,
+    lyric: LyricNow,
+    starts: IntArray,
+    position: Long,
+): Float {
+    val words = lyric.words ?: return 0f
+    val len = lyric.text.length
+
+    fun xAt(o: Int) = layout.getHorizontalPosition(o.coerceIn(0, len), usePrimaryDirection = true)
+    if (words.isEmpty() || position <= words.first().start) return 0f
+    for (i in words.indices) {
+        val w = words[i]
+        if (position < w.end) {
+            val s = starts[i]
+            val e = s + w.text.length
+            val frac = ((position - w.start).toFloat() / (w.end - w.start).coerceAtLeast(1L)).coerceIn(0f, 1f)
+            return xAt(s) + (xAt(e) - xAt(s)) * frac
+        }
+    }
+    return layout.size.width.toFloat()
+}
+
 @Composable
 internal fun IslandContent(
     handler: MediaPlayerHandler,
     geometry: IslandGeometry,
-    window: Rect,
+    origin: IntOffset,
     expanded: Boolean,
     hidden: Boolean,
     leaving: Boolean,
+    ready: Boolean,
+    dragging: Boolean,
     lyricsOn: Boolean,
+    twoLine: Boolean,
     calibrating: Boolean,
     scope: CoroutineScope,
     cover: (RectF) -> Unit,
     onTap: () -> Unit,
     onCollapse: () -> Unit,
-    onLongPress: () -> Unit,
+    onOpenApp: () -> Unit,
 ) {
     val now by handler.nowPlayingState.collectAsState()
     val control by handler.controlState.collectAsState()
-    var position by remember { mutableLongStateOf(0L) }
+    var position by remember { mutableLongStateOf(runCatching { handler.getProgress() }.getOrDefault(0L)) }
     LaunchedEffect(Unit) {
         while (true) {
             position = runCatching { handler.getProgress() }.getOrDefault(position)
@@ -196,7 +343,8 @@ internal fun IslandContent(
     val shared = remember { runCatching { getKoin().get<SharedViewModel>() }.getOrNull() }
     val screen = shared?.nowPlayingScreenData?.collectAsState()?.value
     val data = screen?.lyricsData?.takeIf { it.videoId == videoId }
-    val lines = data?.lyrics?.lines?.takeIf { data.lyrics.syncType != "UNSYNCED" }
+    val unsynced = data != null && (data.lyrics.syncType == "UNSYNCED" || data.lyrics.syncType.isNullOrEmpty())
+    val lines = data?.lyrics?.lines?.takeIf { !unsynced }
     val lyric: LyricNow? =
         if (!lyricsOn || lines.isNullOrEmpty()) {
             null
@@ -217,6 +365,13 @@ internal fun IslandContent(
                 }
             }
         }
+    // Only plain lyrics: the pill says what is playing instead of nothing.
+    val info =
+        if (lyricsOn && unsynced && title.isNotBlank()) {
+            if (artist.isNotBlank()) "$title — $artist" else title
+        } else {
+            null
+        }
 
     // Why no lyrics, once per song, in the App log (Settings › Developer option › App log).
     LaunchedEffect(videoId, lyricsOn) {
@@ -232,7 +387,8 @@ internal fun IslandContent(
             ISLAND_TAG,
             when {
                 shared == null -> "lyrics: the app's player screen state is not available"
-                d != null && d.lyrics.syncType == "UNSYNCED" -> "lyrics: only unsynced lyrics found for $videoId, nothing to time"
+                d != null && (d.lyrics.syncType == "UNSYNCED" || d.lyrics.syncType.isNullOrEmpty()) ->
+                    "lyrics: only unsynced lyrics found for $videoId, showing title - artist"
                 d != null -> "lyrics: ${d.lyrics.lines?.size ?: 0} ${d.lyrics.syncType} lines for $videoId"
                 s?.lyricsNotFound == true -> "lyrics: no source had lyrics for $videoId"
                 else -> "lyrics: not fetched yet for $videoId (still searching the sources)"
@@ -240,15 +396,13 @@ internal fun IslandContent(
         )
     }
 
-    // Text width for the lyric pill.
+    // How the line fits the pill.
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    val textW =
-        if (lyric == null) {
-            0f
-        } else {
-            val w = measurer.measure(lyric.text, LYRIC_STYLE, maxLines = 1, softWrap = false).size.width.toFloat()
-            w.coerceAtMost(geometry.maxLyricWidth - geometry.fixedW).coerceAtLeast(with(density) { 40.dp.toPx() })
+    val minTextW = with(density) { 40.dp.toPx() }
+    val pillText =
+        remember(lyric?.key, lyric?.text, info, geometry.maxTextW, twoLine) {
+            layoutPillText(measurer, lyric, info, geometry.maxTextW, minTextW, twoLine)
         }
 
     // The shape it is heading for, in screen px.
@@ -256,18 +410,28 @@ internal fun IslandContent(
         when {
             calibrating -> geometry.resting()
             expanded -> geometry.expanded()
-            lyric != null -> geometry.compact(textW)
+            pillText != null -> geometry.compact(pillText.width, pillText.height)
             else -> geometry.compact(0f)
         }
     val targetKey = target.toKey()
 
-    // One spring each for the edges, so the pill grows to the right from the camera.
-    val left = remember { Animatable(geometry.resting().left) }
-    val top = remember { Animatable(geometry.resting().top) }
-    val right = remember { Animatable(geometry.resting().right) }
-    val bottom = remember { Animatable(geometry.resting().bottom) }
+    // One spring each for the edges. They start at the first shape, so the island never slides in
+    // from somewhere else: it only scales and fades out of the camera hole.
+    val left = remember { Animatable(target.left) }
+    val top = remember { Animatable(target.top) }
+    val right = remember { Animatable(target.right) }
+    val bottom = remember { Animatable(target.bottom) }
     LaunchedEffect(targetKey) {
-        IslandLog.verbose("target", "shape -> $targetKey (expanded=$expanded, lyric=${lyric != null}, calibrating=$calibrating)")
+        IslandLog.verbose("target", "shape -> $targetKey (expanded=$expanded, text=${pillText?.mode}, calibrating=$calibrating, dragging=$dragging)")
+        if (dragging) {
+            // Follows the finger exactly.
+            cover(target)
+            left.snapTo(target.left)
+            top.snapTo(target.top)
+            right.snapTo(target.right)
+            bottom.snapTo(target.bottom)
+            return@LaunchedEffect
+        }
         // First cover both shapes, then animate inside that window, then shrink it to the result.
         cover(
             RectF(
@@ -277,7 +441,7 @@ internal fun IslandContent(
                 maxOf(bottom.value, target.bottom),
             ),
         )
-        val spec = spring<Float>(dampingRatio = if (expanded) 0.74f else 0.86f, stiffness = Spring.StiffnessMediumLow)
+        val spec = spring<Float>(dampingRatio = if (expanded) 0.8f else 0.86f, stiffness = Spring.StiffnessMediumLow)
         val jobs =
             listOf(
                 launch { left.animateTo(target.left, spec) },
@@ -289,12 +453,13 @@ internal fun IslandContent(
         cover(target)
     }
 
-    // In from the camera hole, out into it.
+    // In from the camera hole, out into it: only once the window is where it belongs.
     val appear = remember { Animatable(0f) }
-    LaunchedEffect(leaving) {
+    LaunchedEffect(leaving, ready) {
+        if (!leaving && !ready) return@LaunchedEffect
         appear.animateTo(
             if (leaving) 0f else 1f,
-            if (leaving) tween(DynamicIsland.LEAVE_MS.toInt() - 20) else spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+            if (leaving) tween(DynamicIsland.LEAVE_MS.toInt() - 20) else spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
         )
     }
     val shown by animateFloatAsState(if (hidden) 0f else 1f, tween(250), label = "islandShown")
@@ -310,25 +475,26 @@ internal fun IslandContent(
 
     val w = right.value - left.value
     val h = bottom.value - top.value
-    val compactH = geometry.compact(0f).height()
+    val compactH = geometry.compact(pillText?.width ?: 0f, pillText?.height ?: 0f).height()
+    val cardH = geometry.expanded().height()
     // 0 = compact, 1 = card; read from the height, so it follows the spring.
-    val t = ((h - compactH) / (geometry.expanded().height() - compactH)).coerceIn(0f, 1f)
-    val cornerPx = geometry.corner(compactH) + (with(density) { 26.dp.toPx() } - geometry.corner(compactH)) * t
-    val holeX = geometry.hole?.cx ?: (window.left + window.width() / 2f)
-    val holeY = geometry.hole?.cy ?: geometry.pillTop
+    val t = ((h - compactH) / (cardH - compactH).coerceAtLeast(1f)).coerceIn(0f, 1f)
+    val cornerPx = geometry.corner(compactH) + (geometry.cardCorner - geometry.corner(compactH)) * t
+    val holeX = geometry.hole?.takeIf { geometry.aroundHole }?.cx ?: (left.value + w / 2f)
+    val holeY = geometry.hole?.takeIf { geometry.aroundHole }?.cy ?: top.value
 
     with(density) {
-        val shape = RoundedCornerShape(cornerPx.toDp())
+        val shape = RoundedCornerShape(cornerPx.coerceAtMost(h / 2f).coerceAtLeast(0f).toDp())
         Box(
             Modifier
-                .offset { IntOffset((left.value - window.left).roundToInt(), (top.value - window.top).roundToInt()) }
+                .offset { IntOffset((left.value - origin.x).roundToInt(), (top.value - origin.y).roundToInt()) }
                 .requiredSize(w.coerceAtLeast(1f).toDp(), h.coerceAtLeast(1f).toDp())
                 .graphicsLayer {
                     alpha = shown * appear.value
                     val s = 0.35f + 0.65f * appear.value
                     scaleX = s
                     scaleY = s
-                    // Grows out of the camera hole (or the pill's top centre without one).
+                    // Grows out of the camera hole (or the pill's own top centre).
                     transformOrigin =
                         TransformOrigin(
                             ((holeX - left.value) / w.coerceAtLeast(1f)).coerceIn(0f, 1f),
@@ -338,10 +504,7 @@ internal fun IslandContent(
                 .background(Color.Black)
                 .border(0.6.dp, if (calibrating) CALIBRATION_RED else tint.copy(alpha = 0.55f), shape)
                 .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { onTap() },
-                        onLongPress = { onLongPress() },
-                    )
+                    detectTapGestures(onTap = { onTap() })
                 }.pointerInput(expanded) {
                     if (expanded) {
                         var drag = 0f
@@ -359,7 +522,7 @@ internal fun IslandContent(
                 if (t > 0.02f) {
                     ExpandedCard(
                         width = geometry.expanded().width().toDp().value,
-                        height = geometry.expanded().height().toDp().value,
+                        height = cardH.toDp().value,
                         alpha = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f),
                         scale = 0.9f + 0.1f * t,
                         title = title,
@@ -367,23 +530,30 @@ internal fun IslandContent(
                         cover = coverUrl,
                         tint = tint,
                         playing = control.isPlaying,
+                        liked = control.isLiked,
                         position = position,
                         durationMs = durationMs,
                         ripple = ripple.value,
+                        onLike = {
+                            Logger.i(ISLAND_TAG, "like toggled from the island (was ${control.isLiked})")
+                            scope.launch { handler.onPlayerEvent(PlayerEvent.ToggleLike) }
+                        },
                         onPrevious = { scope.launch { handler.onPlayerEvent(PlayerEvent.Previous) } },
                         onPlayPause = { scope.launch { handler.onPlayerEvent(PlayerEvent.PlayPause) } },
                         onNext = { scope.launch { handler.onPlayerEvent(PlayerEvent.Next) } },
+                        onOpenApp = onOpenApp,
                     )
                 }
                 if (t < 0.6f) {
                     CompactRow(
                         geometry = geometry,
                         pillHeight = h,
-                        aroundHole = geometry.position == IslandPos.CAMERA && kotlin.math.abs(top.value - geometry.pillTop) < 2f,
+                        aroundHole = geometry.aroundHole && kotlin.math.abs(top.value - geometry.pillTop) < 2f,
                         alpha = (1f - t / 0.4f).coerceIn(0f, 1f),
                         cover = coverUrl,
                         tint = tint,
                         playing = control.isPlaying,
+                        pillText = pillText,
                         lyric = lyric,
                         position = position,
                         ripple = ripple.value,
@@ -427,15 +597,17 @@ private fun CompactRow(
     cover: String?,
     tint: Color,
     playing: Boolean,
+    pillText: PillText?,
     lyric: LyricNow?,
     position: Long,
     ripple: Float,
 ) {
     val density = LocalDensity.current
     val h = with(density) { pillHeight.toDp() }
-    val art = h * 0.72f
+    val baseH = with(density) { geometry.pillH.toDp() }
+    val art = minOf(h, baseH) * 0.72f
     // Around camera, the left cap is the hole: the content starts right of it.
-    val startPad = if (aroundHole) with(density) { geometry.pillH.toDp() } + 2.dp else (h - art) / 2
+    val startPad = if (aroundHole) baseH + 2.dp else (minOf(h, baseH) - art) / 2
     Row(
         Modifier
             .fillMaxSize()
@@ -456,37 +628,136 @@ private fun CompactRow(
             )
         }
         Spacer(Modifier.width(8.dp))
-        if (lyric != null) {
+        if (pillText != null) {
             AnimatedContent(
-                targetState = lyric,
+                targetState = pillText,
                 contentKey = { it.key },
                 transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
                 label = "islandLyric",
                 modifier = Modifier.weight(1f),
-            ) { line ->
-                val f = sweep(line, position)
-                Text(
-                    line.text,
-                    maxLines = 1,
-                    softWrap = false,
-                    style =
-                        LYRIC_STYLE.copy(
-                            brush =
-                                Brush.horizontalGradient(
-                                    0f to Color.White,
-                                    f to Color.White,
-                                    (f + 0.06f).coerceAtMost(1f) to Color.White.copy(alpha = 0.5f),
-                                    1f to Color.White.copy(alpha = 0.5f),
-                                ),
-                        ),
-                    modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 900),
-                )
+            ) { pt ->
+                PillTextView(pt, lyric?.takeIf { it.key == pt.key }, position)
             }
             Spacer(Modifier.width(8.dp))
         } else {
             Spacer(Modifier.weight(1f))
         }
-        Equalizer(playing = playing, tint = tint, height = (h.value * 0.5f).coerceIn(10f, 16f))
+        val glyph = (minOf(h, baseH).value * 0.5f).coerceIn(10f, 16f)
+        if (playing) {
+            Equalizer(playing = true, tint = tint, height = glyph)
+        } else {
+            Icon(SimpIcons.Pause, contentDescription = "Paused", tint = tint, modifier = Modifier.size((glyph + 4f).dp))
+        }
+    }
+}
+
+private fun sweptStyle(f: Float): TextStyle =
+    LYRIC_STYLE.copy(
+        brush =
+            Brush.horizontalGradient(
+                0f to Color.White,
+                f to Color.White,
+                (f + 0.06f).coerceAtMost(1f) to Color.White.copy(alpha = 0.5f),
+                1f to Color.White.copy(alpha = 0.5f),
+            ),
+    )
+
+/** The pill's text in the way [pt] says; [lyric] is null for the title — artist line or a line already gone. */
+@Composable
+private fun PillTextView(
+    pt: PillText,
+    lyric: LyricNow?,
+    position: Long,
+) {
+    when (pt.mode) {
+        TextMode.INFO ->
+            Text(
+                pt.text,
+                maxLines = 1,
+                softWrap = false,
+                style = LYRIC_STYLE,
+                color = Color.White.copy(alpha = 0.85f),
+                // Slow, and only when the title is longer than the pill.
+                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_500, velocity = 24.dp),
+            )
+
+        TextMode.FIT ->
+            Text(pt.text, maxLines = 1, softWrap = false, style = sweptStyle(if (lyric != null) sweep(lyric, position) else 1f))
+
+        TextMode.TWO_LINES -> {
+            val (l1, l2) = pt.lines!!
+            val f = if (lyric != null) sweep(lyric, position) else 1f
+            val sung = f * (l1.length + l2.length + 1)
+            Column {
+                Text(l1, maxLines = 1, softWrap = false, style = sweptStyle((sung / l1.length.coerceAtLeast(1)).coerceIn(0f, 1f)))
+                Text(l2, maxLines = 1, softWrap = false, style = sweptStyle(((sung - l1.length - 1) / l2.length.coerceAtLeast(1)).coerceIn(0f, 1f)))
+            }
+        }
+
+        TextMode.CHUNKS -> {
+            val chunks = pt.chunks!!
+            val i = chunks.indexOfLast { it.start <= position }.coerceAtLeast(0)
+            AnimatedContent(
+                targetState = i,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(160)) },
+                label = "islandChunk",
+            ) { idx ->
+                val c = chunks[idx.coerceIn(0, chunks.lastIndex)]
+                val f = if (lyric == null) 1f else ((position - c.start).toFloat() / (c.end - c.start).coerceAtLeast(1L)).coerceIn(0f, 1f)
+                Text(c.text, maxLines = 1, softWrap = false, style = sweptStyle(f))
+            }
+        }
+
+        TextMode.WINDOW -> WindowedLine(pt, lyric, position)
+    }
+}
+
+/** A long word-timed line: the text slides along under a fixed window, keeping the sung word in view. */
+@Composable
+private fun WindowedLine(
+    pt: PillText,
+    lyric: LyricNow?,
+    position: Long,
+) {
+    val layout = pt.single!!
+    val fullW = layout.size.width.toFloat()
+    BoxWithConstraints(Modifier.fillMaxWidth().clipToBounds()) {
+        val avail = constraints.maxWidth.toFloat()
+        val x = if (lyric != null) sungX(layout, lyric, pt.wordStarts!!, position) else fullW
+        val maxScroll = max(0f, fullW - avail)
+        val target = (x - avail * 0.4f).coerceIn(0f, maxScroll)
+        val scroll = remember { Animatable(target) }
+        LaunchedEffect(target) { scroll.animateTo(target, tween(320, easing = LinearEasing)) }
+        Text(
+            pt.text,
+            maxLines = 1,
+            softWrap = false,
+            style = sweptStyle((x / fullW.coerceAtLeast(1f)).coerceIn(0f, 1f)),
+            modifier =
+                Modifier
+                    .wrapContentWidth(Alignment.Start, unbounded = true)
+                    .graphicsLayer { translationX = -scroll.value },
+        )
+        // Soft edges where text is hidden (the pill is pure black, so a black fade works).
+        val fade = 12.dp
+        if (scroll.value > 1f) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .width(fade)
+                    .height(with(LocalDensity.current) { layout.size.height.toDp() })
+                    .background(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent))),
+            )
+        }
+        if (scroll.value < maxScroll - 1f) {
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(fade)
+                    .height(with(LocalDensity.current) { layout.size.height.toDp() })
+                    .background(Brush.horizontalGradient(listOf(Color.Transparent, Color.Black))),
+            )
+        }
     }
 }
 
@@ -511,12 +782,15 @@ private fun ExpandedCard(
     cover: String?,
     tint: Color,
     playing: Boolean,
+    liked: Boolean,
     position: Long,
     durationMs: Long,
     ripple: Float,
+    onLike: () -> Unit,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
+    onOpenApp: () -> Unit,
 ) {
     Box(
         Modifier
@@ -594,6 +868,14 @@ private fun ExpandedCard(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // The same like as the player's heart (synced both ways through the player).
+                IconButton(onClick = onLike) {
+                    Icon(
+                        if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+                        contentDescription = if (liked) "Unlike" else "Like",
+                        tint = if (liked) LIKED_RED else Color.White.copy(alpha = 0.85f),
+                    )
+                }
                 IconButton(onClick = onPrevious) {
                     Icon(SimpIcons.SkipPrevious, contentDescription = "Previous", tint = Color.White)
                 }
@@ -613,6 +895,9 @@ private fun ExpandedCard(
                 }
                 IconButton(onClick = onNext) {
                     Icon(SimpIcons.SkipNext, contentDescription = "Next", tint = Color.White)
+                }
+                IconButton(onClick = onOpenApp) {
+                    Icon(SimpIcons.OpenInNew, contentDescription = "Open SimpMusic", tint = Color.White.copy(alpha = 0.85f))
                 }
             }
         }

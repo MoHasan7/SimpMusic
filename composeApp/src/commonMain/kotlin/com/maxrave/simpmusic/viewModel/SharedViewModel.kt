@@ -2244,7 +2244,9 @@ class SharedViewModel(
                     val found = askForLyrics(setting.source, song, artist, duration) ?: continue
                     if (best != null && found.syncRank <= best.syncRank) continue
                     best = found
-                    if (!preferWordSynced || found.isWordSynced) break
+                    // SimpMusic Fix: plain (unsynced) lyrics never end the search: they are shown
+                    // meanwhile and the sources below are still asked for timed ones.
+                    if (found.syncRank > 0 && (!preferWordSynced || found.isWordSynced)) break
                     updateLyrics(videoId, duration, found.lyrics, false, found.provider, contribute = false)
                 }
                 if (best == null) {

@@ -50,3 +50,16 @@ const val ISLAND_CAL_CORNER_KEY = "fix_island_cal_corner"
 
 /** Whether the compact island shows the current synced lyric line ("FALSE" turns it off; on when unset). */
 const val ISLAND_LYRICS_KEY = "fix_island_lyrics"
+
+/**
+ * Where the user dragged the island (long-press or drag on the pill): x/y in tenths of a dp, as
+ * text, measured from its home spot. The anchor is "CENTRE" when it was dropped at the top centre
+ * (Around camera then centres the pill), empty for the camera hole / the position's own spot.
+ */
+const val ISLAND_OFFSET_X_KEY = "fix_island_offset_x"
+const val ISLAND_OFFSET_Y_KEY = "fix_island_offset_y"
+const val ISLAND_ANCHOR_KEY = "fix_island_anchor"
+const val ISLAND_ANCHOR_CENTRE = "CENTRE"
+
+/** "TRUE": a lyric line too long for the pill may wrap onto a second line (off when unset). */
+const val ISLAND_TWO_LINE_KEY = "fix_island_two_line"

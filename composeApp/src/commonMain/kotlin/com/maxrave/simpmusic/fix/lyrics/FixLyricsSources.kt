@@ -3,7 +3,7 @@
  *
  * The lyrics sources this build adds to SimpMusic's own list (Settings › Lyrics sources):
  *  - LyricsPlus (KPoe v2), word-synced, aggregating Apple Music, Musixmatch word, the LyricsPlus
- *    community and Spotify. Request and parsing ported from Square by Lelonio
+ *    community, Spotify, QQ Music and Deezer, from several servers with failover. Request and parsing ported from Square by Lelonio
  *    (https://github.com/Lelonio/Square, GPL-3.0, backend/lyrics/LyricsPlus.kt).
  *  - lossless.wtf's TTML archive (lyrics-api.binimum.org), word-synced where it has a track. Ported
  *    from Square (backend/lyrics/Lossless.kt); the TTML reading here is SimpMusic Fix's own.
@@ -20,7 +20,13 @@ import com.maxrave.domain.data.model.metadata.Lyrics
 import com.maxrave.domain.utils.FixLyricsHook
 import com.maxrave.ktorext.getEngine
 import com.maxrave.logger.Logger
+import com.maxrave.domain.manager.DataStoreManager
 import io.ktor.client.HttpClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
@@ -37,18 +43,34 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlin.math.abs
+import kotlin.time.TimeSource
 
 const val LYRICS_TAG = "Fix/Lyrics"
 
 object FixLyricsSources {
-    private const val LYRICS_PLUS_URL = "https://lyricsplus.prjktla.my.id/v2/lyrics/get"
-    private const val LYRICS_PLUS_SOURCES = "apple,lyricsplus,musixmatch-word,musixmatch,spotify"
+    /**
+     * LyricsPlus (KPoe) servers, asked in this order; one that answers 5xx or cannot be reached is
+     * skipped for [HOST_DOWN_MS]. prjktla.my.id answered Cloudflare 530 (error 1033, tunnel down) in
+     * Dec 2026; binimum.org answered. The others are community mirrors that come and go.
+     */
+    private val LYRICS_PLUS_HOSTS =
+        listOf(
+            "https://lyricsplus.binimum.org",
+            "https://lyricsplus.prjktla.my.id",
+            "https://lyricsplus.prjktla.workers.dev",
+            "https://lyricsplus.atomix.one",
+        )
+    private const val HOST_DOWN_MS = 30 * 60_000L
+    private val hostDownUntil = HashMap<String, Long>()
+    private var lastGoodHost: String? = null
+    private const val LYRICS_PLUS_SOURCES = "apple,lyricsplus,musixmatch-word,musixmatch,spotify,qq,deezer"
     private const val LOSSLESS_SEARCH = "https://lyrics-api.binimum.org/"
     private const val LOSSLESS_PLAYER = "https://lossless.wtf"
     private const val LYRICS_OVH = "https://api.lyrics.ovh/v1"
     private const val BROWSER_UA =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/139.0.0.0 Mobile Safari/537.36"
-    private const val TIMEOUT_MS = 10_000L
+    private const val TIMEOUT_MS = 14_000L
+    private const val LYRICS_PLUS_HOST_TIMEOUT_MS = 6_000L
 
     private val client by lazy { HttpClient(getEngine()) }
     private val json = Json { ignoreUnknownKeys = true }
@@ -57,6 +79,34 @@ object FixLyricsSources {
 
     fun install() {
         FixLyricsHook.provider = { source, title, artist, duration -> fetch(source, title, artist, duration) }
+        migrateOrderOnce()
+    }
+
+    private const val ORDER_MIGRATION_KEY = "fix_lyrics_order_version"
+
+    /**
+     * Once: NetEase (word timing from its yrc) and KuGou (krc) go right after the word-synced
+     * sources (LyricsPlus / lossless.wtf) and before LRCLIB, and are switched on, so a song that
+     * LRCLIB has only as plain text still gets timed lyrics. The user's own order is kept otherwise.
+     */
+    private fun migrateOrderOnce() {
+        CoroutineScope(SupervisorJob() + Dispatchers.Default).launch {
+            runCatching {
+                val ds = org.koin.mp.KoinPlatform.getKoin().get<DataStoreManager>()
+                if (ds.getString(ORDER_MIGRATION_KEY).first() == "2") return@runCatching
+                val list = ds.lyricsSources.first()
+                val moved = listOf(LyricsSource.NETEASE, LyricsSource.KUGOU)
+                val rest = list.filter { it.source !in moved }
+                val rows = moved.mapNotNull { m -> list.firstOrNull { it.source == m } }.map { it.copy(enabled = true) }
+                val lrclib = rest.indexOfFirst { it.source == LyricsSource.LRCLIB }.let { if (it < 0) rest.size else it }
+                val lossless = rest.indexOfFirst { it.source == LyricsSource.LOSSLESS }
+                val at = if (lossless >= lrclib) lossless + 1 else lrclib
+                val out = rest.take(at) + rows + rest.drop(at)
+                ds.setLyricsSources(out)
+                ds.putString(ORDER_MIGRATION_KEY, "2")
+                Logger.i(LYRICS_TAG, "lyrics sources reordered once: ${out.joinToString { "${it.source.id}${if (it.enabled) "" else "(off)"}" }}")
+            }.onFailure { Logger.w(LYRICS_TAG, "could not reorder the lyrics sources: ${it.message}") }
+        }
     }
 
     suspend fun fetch(
@@ -132,6 +182,69 @@ object FixLyricsSources {
 
     // ---- LyricsPlus ---------------------------------------------------------------
 
+    private val clock = TimeSource.Monotonic.markNow()
+
+    private fun nowMs(): Long = clock.elapsedNow().inWholeMilliseconds
+
+    /**
+     * The first LyricsPlus server that answers: the last one that worked first, then the rest in
+     * order, skipping any marked down. 200 = the body; 404 = this song is not there (a real answer,
+     * no other server asked); 5xx or no connection = server marked down for 30 minutes, next one.
+     */
+    private suspend fun lyricsPlusGet(
+        title: String,
+        artist: String,
+        durationSeconds: Int?,
+    ): String? {
+        val now = nowMs()
+        val order = (listOfNotNull(lastGoodHost) + LYRICS_PLUS_HOSTS).distinct()
+        val up = order.filter { (hostDownUntil[it] ?: 0L) <= now }
+        if (up.isEmpty()) {
+            Logger.i(LYRICS_TAG, "lyrics_plus: every server is marked down, skipped")
+            return null
+        }
+        for (host in up) {
+            val name = host.removePrefix("https://")
+            val answer =
+                runCatching {
+                    withTimeoutOrNull(LYRICS_PLUS_HOST_TIMEOUT_MS) {
+                        client.get("$host/v2/lyrics/get") {
+                            parameter("title", title)
+                            parameter("artist", artist)
+                            if (durationSeconds != null && durationSeconds > 0) parameter("duration", durationSeconds)
+                            parameter("source", LYRICS_PLUS_SOURCES)
+                            header(HttpHeaders.UserAgent, "Lyricify-Android/2.0 (Android; Cloud-Music-Sync)")
+                            header("X-Client-Package", "Lyricify-Android")
+                            header(HttpHeaders.Accept, "application/json")
+                        }.let { it.status.value to it.bodyAsText() }
+                    }
+                }
+            // The whole lookup timing out (or the song changing) is not this server's fault.
+            answer.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
+            val (code, text) = answer.getOrNull() ?: (-1 to "")
+            when {
+                code == 200 -> {
+                    lastGoodHost = host
+                    return text
+                }
+                code == 404 || code == 400 -> {
+                    lastGoodHost = host
+                    Logger.i(LYRICS_TAG, "lyrics_plus ($name): not found")
+                    return null
+                }
+                else -> {
+                    hostDownUntil[host] = nowMs() + HOST_DOWN_MS
+                    if (lastGoodHost == host) lastGoodHost = null
+                    val why =
+                        answer.exceptionOrNull()?.let { "${it::class.simpleName}" }
+                            ?: if (code == -1) "timed out" else "HTTP $code"
+                    Logger.i(LYRICS_TAG, "lyrics_plus ($name) answered $why: marked down for ${HOST_DOWN_MS / 60_000} min, trying the next server")
+                }
+            }
+        }
+        return null
+    }
+
     private suspend fun lyricsPlus(
         title: String,
         artist: String,
@@ -139,21 +252,8 @@ object FixLyricsSources {
     ): Lyrics? {
         val t = cleanTitle(title)
         if (t.isBlank()) return null
-        val response =
-            client.get(LYRICS_PLUS_URL) {
-                parameter("title", t)
-                parameter("artist", primaryArtist(artist))
-                if (durationSeconds != null && durationSeconds > 0) parameter("duration", durationSeconds)
-                parameter("source", LYRICS_PLUS_SOURCES)
-                header(HttpHeaders.UserAgent, "Lyricify-Android/2.0 (Android; Cloud-Music-Sync)")
-                header("X-Client-Package", "Lyricify-Android")
-                header(HttpHeaders.Accept, "application/json")
-            }
-        if (response.status.value != 200) {
-            Logger.i(LYRICS_TAG, "lyrics_plus answered HTTP ${response.status.value}")
-            return null
-        }
-        val root = json.parseToJsonElement(response.bodyAsText()).jsonObject
+        val body = lyricsPlusGet(t, primaryArtist(artist), durationSeconds) ?: return null
+        val root = json.parseToJsonElement(body).jsonObject
         val raw = (root["lyrics"] as? JsonArray).orEmpty().mapNotNull { it.obj() }
         if (raw.isEmpty()) return null
         val type = root.str("type").orEmpty()
