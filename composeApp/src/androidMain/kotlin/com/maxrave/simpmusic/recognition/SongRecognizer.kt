@@ -53,6 +53,38 @@ import kotlinx.serialization.json.putJsonObject
 import java.util.UUID
 import kotlin.random.Random
 
+/** SimpMusic Fix: Shazam's answer with the details the live-stream recognizer needs. */
+internal sealed interface ShazamAnswer {
+    data class Match(
+        val key: String,
+        val title: String,
+        val artist: String,
+        val coverArt: String?,
+        /** Where in the track the sample starts, in seconds. */
+        val offsetSec: Double?,
+        val timeSkew: Double?,
+        val album: String?,
+        val genre: String?,
+        val language: String?,
+        /** Shazam's own (unsynced) lyrics, when it has them. */
+        val shazamLyrics: List<String>?,
+    ) : ShazamAnswer
+
+    data class NoMatch(
+        val retryMs: Long?,
+    ) : ShazamAnswer
+
+    data object RateLimited : ShazamAnswer
+
+    data class Unreachable(
+        val reason: String,
+    ) : ShazamAnswer
+
+    data class Failed(
+        val reason: String,
+    ) : ShazamAnswer
+}
+
 /** What the recognition sheet shows; [SongRecognizer.recognize] returns one of the last three. */
 internal sealed interface Recognition {
     data object Listening : Recognition
@@ -76,7 +108,7 @@ internal sealed interface Recognition {
  * (https://github.com/aleksey-saenko/MusicRecognizer).
  */
 internal object SongRecognizer {
-    private const val TAG = "SongRecognition"
+    private const val TAG = "Fix/Recognize"
 
     // 44.1 kHz is the one rate every device must record at; the fingerprint resamples to 16 kHz.
     private const val RECORD_SAMPLE_RATE = 44_100
@@ -141,47 +173,139 @@ internal object SongRecognizer {
     private suspend fun ask(
         signature: String,
         sampleMs: Long,
-    ): Recognition {
-        val client = HttpClient(getEngine()) { install(HttpTimeout) { requestTimeoutMillis = 30_000 } }
+    ): Recognition =
+        when (val a = askDetailed(signature, sampleMs)) {
+            is ShazamAnswer.Match -> Recognition.Found(a.title, a.artist, a.coverArt)
+            is ShazamAnswer.NoMatch -> Recognition.NoMatch
+            else -> Recognition.Failed
+        }
+
+    /**
+     * SimpMusic Fix: identifies [pcm] (mono 16-bit at [sampleRate]) with Shazam, with the details
+     * the live-stream recognizer needs (match offset for lyric sync, rate limits, reachability).
+     */
+    suspend fun identifyPcm(
+        pcm: ShortArray,
+        sampleRate: Int,
+    ): ShazamAnswer =
+        try {
+            val signature = withContext(Dispatchers.Default) { ShazamSignature.fromPcm(pcm, sampleRate) }
+            askDetailed(signature, sampleMs = pcm.size * 1000L / sampleRate)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Logger.e(TAG, "Recognition failed", e)
+            ShazamAnswer.Failed("${e::class.simpleName}: ${e.message}")
+        }
+
+    internal suspend fun askDetailed(
+        signature: String,
+        sampleMs: Long,
+    ): ShazamAnswer {
+        val client = HttpClient(getEngine()) { install(HttpTimeout) { requestTimeoutMillis = 20_000; connectTimeoutMillis = 10_000 } }
         try {
             repeat(MAX_ATTEMPTS) { attempt ->
                 val response =
-                    client.post(
-                        "https://amp.shazam.com/discovery/v5/en/US/android/-/tag/" +
-                            "${UUID.randomUUID().toString().uppercase()}/${UUID.randomUUID()}",
-                    ) {
-                        parameter("sync", "true")
-                        parameter("webv3", "true")
-                        parameter("sampling", "true")
-                        parameter("connected", "")
-                        parameter("shazamapiversion", "v3")
-                        parameter("sharehub", "true")
-                        parameter("video", "v3")
-                        header("User-Agent", userAgents.random())
-                        header("Content-Language", "en_US")
-                        contentType(ContentType.Application.Json)
-                        setBody(requestBody(signature, sampleMs))
+                    try {
+                        client.post(
+                            "https://amp.shazam.com/discovery/v5/en/US/android/-/tag/" +
+                                "${UUID.randomUUID().toString().uppercase()}/${UUID.randomUUID()}",
+                        ) {
+                            parameter("sync", "true")
+                            parameter("webv3", "true")
+                            parameter("sampling", "true")
+                            parameter("connected", "")
+                            parameter("shazamapiversion", "v3")
+                            parameter("sharehub", "true")
+                            parameter("video", "v3")
+                            header("User-Agent", userAgents.random())
+                            header("Content-Language", "en_US")
+                            contentType(ContentType.Application.Json)
+                            setBody(requestBody(signature, sampleMs))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // DNS failure, refused or reset connection, timeout: Shazam is not reachable from here.
+                        Logger.w(TAG, "Shazam unreachable: ${e::class.simpleName}: ${e.message}")
+                        return ShazamAnswer.Unreachable("${e::class.simpleName}: ${e.message?.take(120)}")
                     }
                 when {
-                    response.status.isSuccess() -> return parse(response.bodyAsText())
+                    response.status.isSuccess() -> return parseDetailed(response.bodyAsText())
                     response.status == HttpStatusCode.NotFound -> {
                         Logger.i(TAG, "No match")
-                        return Recognition.NoMatch
+                        return ShazamAnswer.NoMatch(null)
                     }
-                    response.status == HttpStatusCode.TooManyRequests && attempt < MAX_ATTEMPTS - 1 -> {
-                        Logger.w(TAG, "Rate limited, retrying")
-                        delay(2_000L shl attempt)
+                    response.status == HttpStatusCode.TooManyRequests -> {
+                        if (attempt < MAX_ATTEMPTS - 1) {
+                            Logger.w(TAG, "Rate limited, retrying")
+                            delay(2_000L shl attempt)
+                        } else {
+                            return ShazamAnswer.RateLimited
+                        }
+                    }
+                    response.status.value == 403 || response.status.value == 451 -> {
+                        Logger.w(TAG, "Shazam refused the request: HTTP ${response.status.value}")
+                        return ShazamAnswer.Unreachable("HTTP ${response.status.value}")
                     }
                     else -> {
                         Logger.w(TAG, "Shazam answered HTTP ${response.status.value}")
-                        return Recognition.Failed
+                        return ShazamAnswer.Failed("HTTP ${response.status.value}")
                     }
                 }
             }
-            return Recognition.Failed
+            return ShazamAnswer.RateLimited
         } finally {
             client.close()
         }
+    }
+
+    private fun parseDetailed(body: String): ShazamAnswer {
+        val root = Json.parseToJsonElement(body) as? JsonObject ?: return ShazamAnswer.Failed("not JSON")
+        val track = root["track"] as? JsonObject
+        val title = track?.get("title")?.jsonPrimitive?.contentOrNull
+        if (track == null || title.isNullOrBlank()) {
+            val retry = root["retryms"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+            Logger.i(TAG, "No match${retry?.let { " (retry in $it ms)" } ?: ""}")
+            return ShazamAnswer.NoMatch(retry)
+        }
+        val match = (root["matches"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull() as? JsonObject
+        val offset = match?.get("offset")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+        val skew = match?.get("timeskew")?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+        val images = track["images"] as? JsonObject
+        val sections = track["sections"] as? kotlinx.serialization.json.JsonArray
+        var album: String? = null
+        var lyrics: List<String>? = null
+        sections?.forEach { el ->
+            val sec = el as? JsonObject ?: return@forEach
+            when (sec["type"]?.jsonPrimitive?.contentOrNull) {
+                "SONG" ->
+                    (sec["metadata"] as? kotlinx.serialization.json.JsonArray)?.forEach { m ->
+                        val o = m as? JsonObject
+                        if (o?.get("title")?.jsonPrimitive?.contentOrNull == "Album") album = o["text"]?.jsonPrimitive?.contentOrNull
+                    }
+                "LYRICS" ->
+                    lyrics =
+                        (sec["text"] as? kotlinx.serialization.json.JsonArray)
+                            ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
+                            ?.takeIf { it.isNotEmpty() }
+            }
+        }
+        val language = (track["languages"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
+        val key = track["key"]?.jsonPrimitive?.contentOrNull ?: "$title"
+        Logger.i(TAG, "Recognized $key, offset=${offset ?: "-"} s, skew=${skew ?: "-"}")
+        return ShazamAnswer.Match(
+            key = key,
+            title = title,
+            artist = track["subtitle"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+            coverArt = (images?.get("coverarthq") ?: images?.get("coverart"))?.jsonPrimitive?.contentOrNull,
+            offsetSec = offset,
+            timeSkew = skew,
+            album = album,
+            genre = ((track["genres"] as? JsonObject)?.get("primary"))?.jsonPrimitive?.contentOrNull,
+            language = language,
+            shazamLyrics = lyrics,
+        )
     }
 
     private fun requestBody(
@@ -204,21 +328,5 @@ internal object SongRecognizer {
             put("timestamp", now)
             put("timezone", timezones.random())
         }.toString()
-    }
-
-    private fun parse(body: String): Recognition {
-        val track = (Json.parseToJsonElement(body) as? JsonObject)?.get("track") as? JsonObject
-        val title = track?.get("title")?.jsonPrimitive?.contentOrNull
-        if (track == null || title.isNullOrBlank()) {
-            Logger.i(TAG, "No match")
-            return Recognition.NoMatch
-        }
-        Logger.i(TAG, "Recognized ${track["key"]?.jsonPrimitive?.contentOrNull}")
-        val images = track["images"] as? JsonObject
-        return Recognition.Found(
-            title = title,
-            artist = track["subtitle"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-            coverArt = (images?.get("coverarthq") ?: images?.get("coverart"))?.jsonPrimitive?.contentOrNull,
-        )
     }
 }

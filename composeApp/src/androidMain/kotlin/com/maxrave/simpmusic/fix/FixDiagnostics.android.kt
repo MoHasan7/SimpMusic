@@ -478,6 +478,24 @@ actual object FixDiagnostics {
             line("Last window in front (service)", IslandAccessibilityService.foregroundPackage.value)
             safe("Island state") { DynamicIsland.describeState() }
 
+            section("Song recognition in lives")
+            safe("Recognizer") { com.maxrave.simpmusic.fix.recognize.StreamRecognizer.describe() }
+            for (k in listOf(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_AUTO_KEY, com.maxrave.simpmusic.fix.recognize.RECOGNIZE_TRANSCRIBE_KEY)) {
+                line(k, prefs[k] ?: "(unset)")
+            }
+            safe("Microphone permission (transcription only)") {
+                androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            }
+            safe("Speech recognition") {
+                "available=${android.speech.SpeechRecognizer.isRecognitionAvailable(context)}" +
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ", on-device=${android.speech.SpeechRecognizer.isOnDeviceRecognitionAvailable(context)}" else ", on-device=n/a (Android < 12)"
+            }
+            safe("Streams kept") {
+                com.maxrave.simpmusic.fix.recognize.StreamRecognition.states.value.values.joinToString("; ") {
+                    "${it.videoId} \"${it.streamTitle}\": ${it.history.size} songs, listened ${it.listenedMs / 60_000} min" + (it.ended?.let { e -> ", ended (streamed ${e.streamedMs?.let { ms -> ms / 60_000 } ?: "?"} min, youtube=${e.fromYouTube})" } ?: "")
+                }.ifEmpty { "none" }
+            }
+
             section("Settings (secrets removed)")
             if (prefs.isEmpty()) append("(could not read the settings file)\n")
             prefs.toSortedMap().forEach { (k, v) -> line(k, Redact.setting(k, v)) }

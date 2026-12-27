@@ -1,0 +1,316 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt
+index d7ad299..06e01d7 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/StreamRepositoryImpl.kt
+@@ -65,6 +65,72 @@ internal class StreamRepositoryImpl(
+      */
+     private val resolvedQuality = MutableStateFlow<Map<String, String>>(emptyMap())
+ 
++    init {
++        // SimpMusic Fix: lets the app read a broadcast's details again once it seems to have ended.
++        com.maxrave.domain.utils.FixLiveInfo.refresher = { id ->
++            youTube.player(id).onSuccess { fixRecordLive(id, it.second) }
++        }
++    }
++
++    /** SimpMusic Fix: what the player response says about a live broadcast, for "Live ended · streamed for …". */
++    @OptIn(kotlin.time.ExperimentalTime::class)
++    private fun fixRecordLive(
++        videoId: String,
++        response: com.maxrave.kotlinytmusicscraper.models.response.PlayerResponse,
++    ) {
++        runCatching {
++            val details = response.videoDetails
++            val live = response.microformat?.playerMicroformatRenderer?.liveBroadcastDetails
++            val isLive = details?.isLive == true
++            val isLiveContent = details?.isLiveContent == true || live != null
++            if (!isLive && !isLiveContent && !LiveStreamRegistry.isLive(videoId)) return
++            val b =
++                com.maxrave.domain.utils.FixLiveBroadcast(
++                    videoId = videoId,
++                    isLive = isLive,
++                    isLiveContent = isLiveContent,
++                    startEpochMs = fixParseIso(live?.startTimestamp),
++                    endEpochMs = fixParseIso(live?.endTimestamp),
++                    lengthSeconds =
++                        (details?.lengthSeconds ?: response.microformat?.playerMicroformatRenderer?.lengthSeconds)
++                            ?.toLongOrNull()
++                            ?.takeIf { it > 0 },
++                    readAtMs = kotlin.time.Clock.System.now().toEpochMilliseconds(),
++                )
++            com.maxrave.domain.utils.FixLiveInfo.record(b)
++            Logger.i(
++                "Fix/Live",
++                "$videoId: isLive=${b.isLive} liveContent=${b.isLiveContent} start=${live?.startTimestamp ?: "-"} end=${live?.endTimestamp ?: "-"} " +
++                    "length=${b.lengthSeconds ?: "-"} (microformat ${if (response.microformat == null) "missing" else "present"})",
++            )
++        }.onFailure { Logger.w("Fix/Live", "live details not read: ${it::class.simpleName}") }
++    }
++
++    /** "2026-12-27T10:15:00+00:00" or "...Z" -> epoch ms; null when it is not that shape. */
++    private fun fixParseIso(s: String?): Long? {
++        if (s == null) return null
++        val m = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$""").find(s.trim()) ?: return null
++        val g = m.groupValues
++        val y = g[1].toLong()
++        val mo = g[2].toLong()
++        val d = g[3].toLong()
++        // Days from civil (Howard Hinnant).
++        val yy = if (mo <= 2) y - 1 else y
++        val era = (if (yy >= 0) yy else yy - 399) / 400
++        val yoe = yy - era * 400
++        val doy = (153 * (if (mo > 2) mo - 3 else mo + 9) + 2) / 5 + d - 1
++        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
++        val days = era * 146097 + doe - 719468
++        var secs = days * 86400 + g[4].toLong() * 3600 + g[5].toLong() * 60 + g[6].toLong()
++        val z = g[7]
++        if (z.isNotEmpty() && z != "Z") {
++            val sign = if (z[0] == '-') -1 else 1
++            val digits = z.substring(1).replace(":", "")
++            secs -= sign * (digits.substring(0, 2).toLong() * 3600 + digits.substring(2, 4).toLong() * 60)
++        }
++        return secs * 1000
++    }
++
+     private suspend fun qualityFor(
+         dataStoreManager: DataStoreManager,
+         isVideo: Boolean,
+@@ -252,6 +318,7 @@ internal class StreamRepositoryImpl(
+                     val response = data.second
+                     val isLive = response.videoDetails?.isLive == true
+                     LiveStreamRegistry.recordLiveStatus(videoId, isLive)
++                    fixRecordLive(videoId, response)
+                     // The song row follows, so the LIVE badge and the download gate know too —
+                     // including when a broadcast has ended and its recording downloads normally.
+                     localDataSource.updateSongLiveStatus(videoId, isLive)
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixAudioTap.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixAudioTap.kt
+new file mode 100644
+index 0000000..e7af310
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixAudioTap.kt
+@@ -0,0 +1,20 @@
++package com.maxrave.domain.utils
++
++import kotlin.concurrent.Volatile
++
++/**
++ * SimpMusic Fix: the decoded audio the player plays, handed to the app (song recognition for
++ * live streams). The players call [sink] from their playback thread with mono 16-bit samples at
++ * [SAMPLE_RATE], taken before the equaliser and every effect; it must only copy them.
++ */
++object FixAudioTap {
++    const val SAMPLE_RATE = 16_000
++
++    /** Off: the players skip the conversion entirely. */
++    @Volatile var enabled: Boolean = false
++
++    @Volatile var sink: ((samples: ShortArray, count: Int, mediaId: String?) -> Unit)? = null
++
++    /** Formats the tap could not read (logged by the app once). */
++    @Volatile var unsupportedEncoding: Int = 0
++}
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLiveInfo.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLiveInfo.kt
+new file mode 100644
+index 0000000..e1c3978
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLiveInfo.kt
+@@ -0,0 +1,32 @@
++package com.maxrave.domain.utils
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.update
++import kotlin.concurrent.Volatile
++
++/**
++ * SimpMusic Fix: what YouTube said about a live broadcast each time its player response was read
++ * (start/end times from microformat.liveBroadcastDetails when the client returns them, and the
++ * length a finished broadcast's recording has). In memory; the app keeps its own record.
++ */
++data class FixLiveBroadcast(
++    val videoId: String,
++    val isLive: Boolean,
++    val isLiveContent: Boolean,
++    val startEpochMs: Long?,
++    val endEpochMs: Long?,
++    val lengthSeconds: Long?,
++    val readAtMs: Long,
++)
++
++object FixLiveInfo {
++    private val _info = MutableStateFlow<Map<String, FixLiveBroadcast>>(emptyMap())
++    val info: StateFlow<Map<String, FixLiveBroadcast>> = _info.asStateFlow()
++
++    fun record(b: FixLiveBroadcast) = _info.update { it + (b.videoId to b) }
++
++    /** Reads the video's player response again (set by the stream repository). */
++    @Volatile var refresher: (suspend (videoId: String) -> Unit)? = null
++}
+diff --git a/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt b/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt
+index 2bdebe0..1588538 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/di/Media3ServiceModule.kt
+@@ -571,7 +571,8 @@ private fun provideRendererFactory(context: Context): DefaultRenderersFactory =
+                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                 .setAudioProcessorChain(
+                     DefaultAudioSink.DefaultAudioProcessorChain(
+-                        emptyArray(),
++                        // SimpMusic Fix: the recognition tap, first in the chain.
++                        arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(com.maxrave.media3.exoplayer.FixTapSink(null))),
+                         SilenceSkippingAudioProcessor(
+                             2_000_000,
+                             (20_000 / 2_000_000).toFloat(),
+diff --git a/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt b/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
+index 8cecdb5..618f223 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
+@@ -748,7 +748,11 @@ internal class CrossfadeExoPlayerAdapter(
+                                 // than the other way round. The sleep fade is the master
+                                 // attenuation; only 8D and mono/balance, gain matrices it
+                                 // commutes with, come after it (see below).
+-                                arrayOf(equalizer, colour, echo, reverb, headphone, crossfadeFilter, sleepFade),
++                                // SimpMusic Fix: the recognition tap first, so it hears the stream before any effect.
++                                arrayOf(
++                                    androidx.media3.exoplayer.audio.TeeAudioProcessor(FixTapSink(mediaId)),
++                                    equalizer, colour, echo, reverb, headphone, crossfadeFilter, sleepFade,
++                                ),
+                                 SilenceSkippingAudioProcessor(
+                                     2_000_000,
+                                     (20_000 / 2_000_000).toFloat(),
+diff --git a/media/media3/src/main/java/com/maxrave/media3/exoplayer/FixTapSink.kt b/media/media3/src/main/java/com/maxrave/media3/exoplayer/FixTapSink.kt
+new file mode 100644
+index 0000000..5b0f93e
+--- /dev/null
++++ b/media/media3/src/main/java/com/maxrave/media3/exoplayer/FixTapSink.kt
+@@ -0,0 +1,89 @@
++package com.maxrave.media3.exoplayer
++
++import androidx.annotation.OptIn
++import androidx.media3.common.C
++import androidx.media3.common.util.UnstableApi
++import androidx.media3.exoplayer.audio.TeeAudioProcessor
++import com.maxrave.domain.utils.FixAudioTap
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++
++/**
++ * SimpMusic Fix: first in each player's audio processor chain (before the equaliser and every
++ * effect), so song recognition hears the stream as it is. Downmixes to mono and box-averages down
++ * to 16 kHz (the rate Shazam's fingerprint works at), then hands the samples to [FixAudioTap].
++ * Costs nothing while the tap is off. Encoded passthrough/offload never reaches a processor.
++ */
++@OptIn(UnstableApi::class)
++internal class FixTapSink(
++    private val mediaId: String?,
++) : TeeAudioProcessor.AudioBufferSink {
++    private var rate = 0
++    private var channels = 0
++    private var encoding = C.ENCODING_INVALID
++    private var phase = 0
++    private var acc = 0f
++    private var count = 0
++    private val out = ShortArray(2048)
++
++    override fun flush(
++        sampleRateHz: Int,
++        channelCount: Int,
++        encoding: Int,
++    ) {
++        rate = sampleRateHz
++        channels = channelCount
++        this.encoding = encoding
++        phase = 0
++        acc = 0f
++        count = 0
++    }
++
++    override fun handleBuffer(buffer: ByteBuffer) {
++        if (!FixAudioTap.enabled) return
++        val sink = FixAudioTap.sink ?: return
++        if (rate <= 0 || channels <= 0) return
++        val bytes =
++            when (encoding) {
++                C.ENCODING_PCM_16BIT -> 2
++                C.ENCODING_PCM_FLOAT -> 4
++                else -> {
++                    FixAudioTap.unsupportedEncoding = encoding
++                    return
++                }
++            }
++        try {
++            val b = buffer.duplicate().order(ByteOrder.nativeOrder())
++            val start = b.position()
++            val frameBytes = bytes * channels
++            val frames = (b.limit() - start) / frameBytes
++            val target = FixAudioTap.SAMPLE_RATE
++            var n = 0
++            for (f in 0 until frames) {
++                var s = 0f
++                val base = start + f * frameBytes
++                for (c in 0 until channels) {
++                    s += if (bytes == 2) b.getShort(base + c * 2) / 32768f else b.getFloat(base + c * 4)
++                }
++                acc += s / channels
++                count++
++                phase += target
++                if (phase >= rate) {
++                    phase -= rate
++                    val v = (acc / count * 32767f).coerceIn(-32768f, 32767f)
++                    out[n++] = v.toInt().toShort()
++                    acc = 0f
++                    count = 0
++                    if (n == out.size) {
++                        sink(out, n, mediaId)
++                        n = 0
++                    }
++                }
++            }
++            if (n > 0) sink(out, n, mediaId)
++        } catch (e: Exception) {
++            // Recognition must never stop audio.
++            FixAudioTap.enabled = false
++        }
++    }
++}
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/models/response/PlayerResponse.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/models/response/PlayerResponse.kt
+index bf27cd4..4ef24bd 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/models/response/PlayerResponse.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/models/response/PlayerResponse.kt
+@@ -39,7 +39,27 @@ data class PlayerResponse(
+     val playbackTracking: PlaybackTracking?,
+     @SerialName("captions")
+     val captions: YouTubeInitialPage.Captions?,
++    // SimpMusic Fix: a live broadcast's start/end times, when the client returns them.
++    val microformat: FixMicroformat? = null,
+ ) {
++    @Serializable
++    data class FixMicroformat(
++        val playerMicroformatRenderer: Renderer? = null,
++    ) {
++        @Serializable
++        data class Renderer(
++            val liveBroadcastDetails: LiveBroadcastDetails? = null,
++            val lengthSeconds: String? = null,
++        )
++
++        @Serializable
++        data class LiveBroadcastDetails(
++            val isLiveNow: Boolean? = null,
++            val startTimestamp: String? = null,
++            val endTimestamp: String? = null,
++        )
++    }
++
+     @Serializable
+     data class PlayabilityStatus(
+         val status: String,
+@@ -103,6 +123,8 @@ data class PlayerResponse(
+         // True only while the broadcast is on air. Not `isLiveContent`, which stays true on the
+         // recording a finished broadcast leaves behind — that one plays like any other video.
+         val isLive: Boolean? = null,
++        // SimpMusic Fix: stays true on the recording a finished broadcast leaves behind.
++        val isLiveContent: Boolean? = null,
+         val musicVideoType: String?,
+         val viewCount: String?,
+         val thumbnail: Thumbnails,

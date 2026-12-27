@@ -119,6 +119,7 @@ import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.OpenInNew
 import com.maxrave.simpmusic.ui.icon.Close
+import com.maxrave.simpmusic.ui.icon.MusicNote
 import com.maxrave.simpmusic.ui.icon.Settings
 import kotlin.math.max
 
@@ -352,6 +353,35 @@ internal fun IslandContent(
     val durationMs = ((track?.durationSeconds ?: song?.durationSeconds ?: 0) * 1000L)
     val videoId = song?.videoId ?: track?.videoId
 
+    // SimpMusic Fix: on a live stream, the song identified in it (title, artist, its own lyrics).
+    val streams by com.maxrave.simpmusic.fix.recognize.StreamRecognition.states.collectAsState()
+    val liveIds by com.maxrave.domain.data.player.LiveStreamRegistry.liveVideoIds.collectAsState()
+    val isLiveNow = videoId != null && videoId in liveIds
+    val stream = videoId?.let { streams[it] }
+    val streamTrack = stream?.current?.takeIf { isLiveNow }
+    var streamPos by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(videoId, streamTrack?.key) {
+        if (streamTrack == null) {
+            streamPos = null
+            return@LaunchedEffect
+        }
+        while (true) {
+            streamPos = com.maxrave.simpmusic.fix.recognize.StreamRecognition.positionMs(videoId)
+            delay(if (lyricsOn) 120 else 500)
+        }
+    }
+    var flashNow by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(stream?.flashUntilMs) {
+        val until = stream?.flashUntilMs ?: 0L
+        flashNow = System.currentTimeMillis()
+        if (until > flashNow) {
+            delay(until - flashNow)
+            flashNow = System.currentTimeMillis()
+        }
+    }
+    val shownTitle = streamTrack?.title ?: title
+    val shownArtist = streamTrack?.let { "${it.artist} · ${com.maxrave.simpmusic.fix.recognize.FixText.inStream}" } ?: artist
+
     val rawTint = rememberNowPlayingGlowTint(coverUrl)
     val tint by animateColorAsState(luminous(rawTint ?: FALLBACK_TINT), tween(600), label = "islandTint")
 
@@ -362,8 +392,17 @@ internal fun IslandContent(
     val data = screen?.lyricsData?.takeIf { it.videoId == videoId }
     val unsynced = data != null && (data.lyrics.syncType == "UNSYNCED" || data.lyrics.syncType.isNullOrEmpty())
     val lines = data?.lyrics?.lines?.takeIf { !unsynced }
+    val streamLine = if (streamTrack != null) com.maxrave.simpmusic.fix.recognize.StreamRecognition.lineAt(streamTrack, streamPos) else null
     val lyric: LyricNow? =
-        if (!lyricsOn || lines.isNullOrEmpty()) {
+        if (streamTrack != null) {
+            // The identified song's synced line at the stream's position (Shazam's offset).
+            if (!lyricsOn || streamLine == null || streamLine.transcribed) {
+                null
+            } else {
+                val parsed = parseTimedLine(streamLine.raw, streamLine.startMs, streamLine.endMs)
+                LyricNow("s${streamTrack.key}:${streamLine.index}:${streamLine.startMs}", parsed.text, streamLine.startMs, streamLine.endMs, parsed.words)
+            }
+        } else if (!lyricsOn || lines.isNullOrEmpty()) {
             null
         } else {
             val i = lines.indexOfLast { (it.startTimeMs.toLongOrNull() ?: Long.MAX_VALUE) <= position }
@@ -383,8 +422,27 @@ internal fun IslandContent(
             }
         }
     // Only plain lyrics: the pill says what is playing instead of nothing.
+    val streamInfo: String? =
+        if (!lyricsOn || stream == null) {
+            null
+        } else {
+            val st = stream
+            val asking =
+                st.askedByUser && st.status != com.maxrave.simpmusic.fix.recognize.StreamStatus.IDLE
+            when {
+                st.ended != null && !isLiveNow -> com.maxrave.simpmusic.fix.recognize.StreamRecognition.liveCaption(videoId, false, System.currentTimeMillis())
+                !isLiveNow -> null
+                asking -> com.maxrave.simpmusic.fix.recognize.FixText.identifying
+                st.flash != null && st.flashUntilMs > flashNow -> st.flash
+                streamLine != null && streamLine.transcribed -> "≈ ${streamLine.text}"
+                streamTrack != null && lyric == null -> "${streamTrack.title} — ${streamTrack.artist}"
+                else -> null
+            }
+        }
     val info =
-        if (lyricsOn && unsynced && title.isNotBlank()) {
+        if (streamInfo != null) {
+            streamInfo
+        } else if (streamTrack == null && lyricsOn && unsynced && title.isNotBlank()) {
             if (artist.isNotBlank()) "$title — $artist" else title
         } else {
             null
@@ -483,8 +541,8 @@ internal fun IslandContent(
 
     // A ring from the cover each time the song changes.
     val ripple = remember { Animatable(1f) }
-    LaunchedEffect(title) {
-        if (title.isNotEmpty()) {
+    LaunchedEffect(shownTitle) {
+        if (shownTitle.isNotEmpty()) {
             ripple.snapTo(0f)
             ripple.animateTo(1f, tween(900))
         }
@@ -571,9 +629,9 @@ internal fun IslandContent(
                         height = cardH.toDp().value,
                         alpha = ((t - 0.35f) / 0.65f).coerceIn(0f, 1f),
                         scale = 0.9f + 0.1f * t,
-                        title = title,
-                        artist = artist,
-                        cover = coverUrl,
+                        title = shownTitle,
+                        artist = shownArtist,
+                        cover = streamTrack?.cover ?: coverUrl,
                         tint = tint,
                         playing = control.isPlaying,
                         liked = control.isLiked,
@@ -590,6 +648,16 @@ internal fun IslandContent(
                         onOpenApp = onOpenApp,
                         onOpenSettings = onOpenSettings,
                         onHide = onHide,
+                        onIdentify =
+                            if (isLiveNow && videoId != null) {
+                                {
+                                    Logger.i(ISLAND_TAG, "identify song asked from the island")
+                                    com.maxrave.simpmusic.fix.recognize.StreamRecognition.identify(videoId, manual = true)
+                                    onCollapse()
+                                }
+                            } else {
+                                null
+                            },
                     )
                 }
                 if (t < 0.6f) {
@@ -603,7 +671,7 @@ internal fun IslandContent(
                         playing = control.isPlaying,
                         pillText = pillText,
                         lyric = lyric,
-                        position = position,
+                        position = if (streamTrack != null) (streamPos ?: 0L) else position,
                         ripple = ripple.value,
                     )
                 }
@@ -900,6 +968,8 @@ private fun ExpandedCard(
     onOpenApp: () -> Unit,
     onOpenSettings: () -> Unit = {},
     onHide: () -> Unit = {},
+    /** On a live stream: identify the song playing in it (from the last seconds of its audio). */
+    onIdentify: (() -> Unit)? = null,
 ) {
     // The ••• menu, drawn inside the card (no popup window: the island is an overlay window).
     var menuOpen by remember { mutableStateOf(false) }
@@ -1043,6 +1113,12 @@ private fun ExpandedCard(
                     .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
                     .padding(vertical = 4.dp),
             ) {
+                if (onIdentify != null) {
+                    CardMenuItem(SimpIcons.MusicNote, com.maxrave.simpmusic.fix.recognize.FixText.identify) {
+                        menuOpen = false
+                        onIdentify()
+                    }
+                }
                 CardMenuItem(SimpIcons.Close, "Hide island") {
                     menuOpen = false
                     onHide()

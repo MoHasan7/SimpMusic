@@ -87,6 +87,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -1047,12 +1048,26 @@ fun NowPlayingContentSpotify(
                                         state = state,
                                         actions = actions,
                                     )
-                                    // SimpMusic Fix: the song's genres as coloured hashtags.
-                                    com.maxrave.simpmusic.fix.genre.NowPlayingGenreHashtags(
-                                        videoId = state.videoId,
-                                        onOpenGenre = actions.onOpenGenre,
-                                        modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
-                                    )
+                                    // SimpMusic Fix: on a live stream, the song identified in it (and its history);
+                                    // otherwise the song's genres as coloured hashtags.
+                                    val fixLiveIds by com.maxrave.domain.data.player.LiveStreamRegistry.liveVideoIds.collectAsState()
+                                    val fixStreams by com.maxrave.simpmusic.fix.recognize.StreamRecognition.states.collectAsState()
+                                    val fixIsStream =
+                                        state.videoId != null &&
+                                            (state.videoId in fixLiveIds || fixStreams[state.videoId]?.ended != null || state.timelineState.isLive)
+                                    if (fixIsStream) {
+                                        com.maxrave.simpmusic.fix.recognize.StreamNowCard(
+                                            videoId = state.videoId,
+                                            onSearch = actions.onFixSearch,
+                                            modifier = Modifier.padding(top = 8.dp, bottom = 4.dp),
+                                        )
+                                    } else {
+                                        com.maxrave.simpmusic.fix.genre.NowPlayingGenreHashtags(
+                                            videoId = state.videoId,
+                                            onOpenGenre = actions.onOpenGenre,
+                                            modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
+                                        )
+                                    }
                                     if (getPlatform() == Platform.Android || getPlatform() == Platform.iOS) {
                                         SpotifyPlaybackControls(
                                             state = state,
@@ -1961,6 +1976,12 @@ internal fun NowPlayingTrackInfoRow(
                     )
                 }
             }
+            // SimpMusic Fix: "Live · 1 h 05 m" / "Live ended · streamed for 2 h 13 m".
+            com.maxrave.simpmusic.fix.recognize.LiveCaptionLine(
+                videoId = state.videoId,
+                color = state.secondaryTextColor(),
+                modifier = Modifier.padding(top = 2.dp),
+            )
         }
         if (state.isUserLoggedIn) {
             Spacer(modifier = Modifier.size(16.dp))

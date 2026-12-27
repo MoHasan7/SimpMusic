@@ -107,6 +107,8 @@ class SimpMusicApplication :
         }
         // SimpMusic Fix: the in-app Dynamic Island (Settings > SimpMusic Fix > Dynamic Island).
         com.maxrave.simpmusic.fix.island.DynamicIsland.install(this)
+        // SimpMusic Fix: identifies the songs inside live streams from the player's own audio.
+        com.maxrave.simpmusic.fix.recognize.StreamRecognizerInstall.install(this)
         // SimpMusic Fix: optional Spotify-based "next songs" (Settings > SimpMusic Fix > Recommendations).
         com.maxrave.simpmusic.fix.spotify.SpotifyRadio.install()
         com.maxrave.simpmusic.fix.lyrics.FixLyricsSources.install()

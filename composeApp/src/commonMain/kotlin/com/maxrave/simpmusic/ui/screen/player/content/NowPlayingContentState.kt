@@ -220,4 +220,6 @@ class NowPlayingContentActions(
     val onQueueItemMore: (index: Int, track: Track) -> Unit,
     /** SimpMusic Fix: opens the user's songs filtered by this genre hashtag. */
     val onOpenGenre: (com.maxrave.domain.data.model.genre.SongGenre) -> Unit = {},
+    /** SimpMusic Fix: searches for a song identified in a live stream. */
+    val onFixSearch: (String) -> Unit = {},
 )

@@ -1,0 +1,97 @@
+/*
+ * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
+ *
+ * The recognizer's words in English and Persian (the app's language decides). Plain strings, so
+ * the island (an overlay window outside the app's screens) can use them too.
+ */
+
+package com.maxrave.simpmusic.fix.recognize
+
+import androidx.compose.ui.text.intl.Locale
+
+object FixText {
+    val fa: Boolean get() = runCatching { Locale.current.language == "fa" }.getOrDefault(false)
+
+    fun t(
+        en: String,
+        fa: String,
+    ): String = if (this.fa) fa else en
+
+    private fun digits(s: String): String =
+        if (!fa) s else s.map { c -> if (c in '0'..'9') '۰' + (c - '0') else c }.joinToString("")
+
+    /** 2 h 13 m · 25 m · 40 s */
+    fun duration(ms: Long): String {
+        val totalMin = ms / 60_000
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return digits(
+            when {
+                h > 0 -> if (fa) "$h ساعت و $m دقیقه" else "$h h ${m.toString().padStart(2, '0')} m"
+                totalMin > 0 -> if (fa) "$m دقیقه" else "$m m"
+                else -> if (fa) "${ms / 1000} ثانیه" else "${ms / 1000} s"
+            },
+        )
+    }
+
+    /** 2 h · 45 m (rounded) */
+    fun durationShort(ms: Long): String {
+        val totalMin = (ms + 30_000) / 60_000
+        val h = (totalMin + 30) / 60
+        return digits(
+            if (totalMin >= 60) {
+                if (fa) "$h ساعت" else "$h h"
+            } else {
+                if (fa) "${totalMin.coerceAtLeast(1)} دقیقه" else "${totalMin.coerceAtLeast(1)} m"
+            },
+        )
+    }
+
+    fun liveEnded(
+        d: String,
+        measured: Boolean,
+    ) = if (measured) {
+        t("Live ended · streamed for about $d", "پخش زنده تمام شد · حدود $d پخش شد")
+    } else {
+        t("Live ended · streamed for $d", "پخش زنده تمام شد · $d پخش شد")
+    }
+
+    fun liveEndedListened(d: String) = t("Live ended · you listened for $d", "پخش زنده تمام شد · $d گوش دادید")
+
+    fun liveFor(d: String) = t("Live · $d", "زنده · $d")
+
+    fun liveListening(d: String) = t("Live · listening $d", "زنده · $d در حال گوش دادن")
+
+    fun streamedLive(
+        d: String,
+        measured: Boolean,
+    ) = if (measured) t("Streamed live · ~$d", "پخش زنده شد · ~$d") else t("Streamed live · $d", "پخش زنده شد · $d")
+
+    val nowInStream get() = t("Now in stream", "الان در پخش")
+    val identify get() = t("Identify song", "شناسایی آهنگ")
+    val identifying get() = t("Identifying…", "در حال شناسایی…")
+    val checking get() = t("Checking…", "در حال بررسی…")
+    val waitingAudio get() = t("Listening to the stream…", "در حال گوش دادن به پخش…")
+    val studio get() = t("Studio", "استودیو")
+    val liveVersion get() = t("Live", "زنده")
+    val transcribed get() = t("Transcribed", "رونویسی‌شده")
+    val transcribedHint get() = t("Heard by speech recognition, may be wrong", "با تشخیص گفتار شنیده شده، ممکن است اشتباه باشد")
+    val noLyrics get() = t("No lyrics found for this song", "متنی برای این آهنگ پیدا نشد")
+    val plainLyrics get() = t("Lyrics (not synced)", "متن (بدون زمان‌بندی)")
+    val searchingLyrics get() = t("Looking for lyrics…", "در حال جستجوی متن…")
+    val history get() = t("Songs in this stream", "آهنگ‌های این پخش")
+    val noSongYet get() = t("No song identified yet. Tap Identify song", "هنوز آهنگی شناسایی نشده. «شناسایی آهنگ» را بزنید")
+    val autoOff get() = t("Automatic identification is off (Settings › SimpMusic Fix)", "شناسایی خودکار خاموش است (تنظیمات › SimpMusic Fix)")
+    val shazamUnreachable get() =
+        t(
+            "Can't reach Shazam from this network (it may be blocked in Iran). Try with a VPN.",
+            "به Shazam از این شبکه دسترسی نیست (ممکن است در ایران مسدود باشد). با VPN امتحان کنید.",
+        )
+    val noNetwork get() = t("No internet connection. Song identification will resume when you're back online.", "اتصال اینترنت نیست. شناسایی آهنگ وقتی آنلاین شوید ادامه پیدا می‌کند.")
+    fun rateLimited(min: Int) = t("Shazam is busy (too many requests). Trying again in $min min.", "Shazam شلوغ است (درخواست زیاد). $min دقیقه دیگر دوباره امتحان می‌شود.").let { digits(it) }
+    val noMatch get() = t("No match for the last few seconds", "برای چند ثانیه اخیر چیزی پیدا نشد")
+    val notEnoughAudio get() = t("Not enough audio yet, keep it playing a few seconds", "هنوز صدای کافی نیست، چند ثانیه بگذارید پخش شود")
+    val failed get() = t("Couldn't identify the song", "شناسایی آهنگ ممکن نشد")
+    val inStream get() = t("in stream", "در پخش")
+    val tapToSearch get() = t("Tap a song to search for it", "برای جستجو روی آهنگ بزنید")
+}

@@ -106,6 +106,31 @@ fun FixSettingsGroup(navController: NavController) {
                 }
             ),
         )
+        // Song recognition in live streams.
+        val recoAuto by remember(dataStore) {
+            dataStore.getString(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_AUTO_KEY).map { it != "FALSE" }
+        }.collectAsStateWithLifecycle(true)
+        val fxt = com.maxrave.simpmusic.fix.recognize.FixText
+        SettingItem(
+            title = fxt.t("Identify songs in lives", "شناسایی آهنگ‌ها در پخش زنده"),
+            subtitle =
+                fxt.t(
+                    "On a YouTube live stream (24/7 radio, concert), find the song playing from the app's own audio with Shazam: shown in the player and the island, with its lyrics and the stream's song history. Asks again when a song should end, at a quiet gap, or every ~90 s. Normal songs are unchanged",
+                    "در پخش زنده یوتیوب (رادیوی ۲۴ ساعته، کنسرت)، آهنگ در حال پخش را از صدای خود برنامه با Shazam پیدا می‌کند: در پخش‌کننده و جزیره، با متن آهنگ و فهرست آهنگ‌های همان پخش. وقتی آهنگ باید تمام شود، در مکث‌ها یا هر ~۹۰ ثانیه دوباره می‌پرسد. آهنگ‌های عادی تغییری نمی‌کنند",
+                ),
+            badge = { NewBadgeFor(FixNew.RECOGNIZE) },
+            switch = (
+                recoAuto to { on: Boolean ->
+                    FixNew.markSeen(FixNew.RECOGNIZE)
+                    scope.launch {
+                        dataStore.putString(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_AUTO_KEY, if (on) "TRUE" else "FALSE")
+                        Logger.i(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_TAG, "automatic identification on lives turned ${if (on) "on" else "off"}")
+                    }
+                    Unit
+                }
+            ),
+        )
+        com.maxrave.simpmusic.fix.recognize.FixTranscribeSetting()
         if (IslandSupport.available) {
             SettingItem(
                 title = "Dynamic Island",

@@ -30,6 +30,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -152,6 +153,11 @@ actual fun SongRecognitionSheet(
     // The last attempt that ran to an answer.
     var answeredAttempt by remember { mutableIntStateOf(-1) }
     var showHistory by remember { mutableStateOf(false) }
+    // SimpMusic Fix: what SimpMusic itself is playing can be identified from its own audio (no
+    // microphone, no waiting: the last seconds are already there); the microphone stays for music
+    // playing around you.
+    val playerAvailable = remember { com.maxrave.simpmusic.fix.recognize.StreamRecognizer.secondsAvailable() >= 6 }
+    var usePlayer by remember { mutableStateOf(playerAvailable && com.maxrave.simpmusic.fix.recognize.StreamRecognizer.tapActive()) }
     val historyViewModel: RecognitionHistoryViewModel = koinViewModel()
     val history by historyViewModel.history.collectAsStateWithLifecycle()
 
@@ -171,11 +177,21 @@ actual fun SongRecognitionSheet(
     // ponytail: the pass lives in this composition, so closing the sheet stops the recording and a
     // rotation starts listening again; move it to a ViewModel if a result must survive rotation.
     // The history covers the page, so looking at it stops the recording; an answer already there is kept.
-    LaunchedEffect(micGranted, attempt, showHistory) {
-        if (!micGranted || showHistory || answeredAttempt == attempt) return@LaunchedEffect
+    LaunchedEffect(micGranted, attempt, showHistory, usePlayer) {
+        if ((!usePlayer && !micGranted) || showHistory || answeredAttempt == attempt) return@LaunchedEffect
         recognition = Recognition.Listening
         Telemetry.event("feature", "name" to "song_recognition")
-        val answer = SongRecognizer.recognize(onIdentifying = { recognition = Recognition.Identifying })
+        val answer =
+            if (usePlayer) {
+                recognition = Recognition.Identifying
+                when (val a = com.maxrave.simpmusic.fix.recognize.StreamRecognizer.identifyPlayback()) {
+                    is com.maxrave.simpmusic.recognition.ShazamAnswer.Match -> Recognition.Found(a.title, a.artist, a.coverArt)
+                    is com.maxrave.simpmusic.recognition.ShazamAnswer.NoMatch -> Recognition.NoMatch
+                    else -> Recognition.Failed
+                }
+            } else {
+                SongRecognizer.recognize(onIdentifying = { recognition = Recognition.Identifying })
+            }
         recognition = answer
         answeredAttempt = attempt
         if (answer is Recognition.Found) historyViewModel.add(answer.title, answer.artist, answer.coverArt)
@@ -258,6 +274,25 @@ actual fun SongRecognitionSheet(
                     )
                     return@Card
                 }
+                if (playerAvailable) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SourceChip(com.maxrave.simpmusic.fix.recognize.FixText.t("What SimpMusic plays", "آنچه SimpMusic پخش می‌کند"), usePlayer) {
+                            if (!usePlayer) {
+                                usePlayer = true
+                                attempt++
+                            }
+                        }
+                        SourceChip(com.maxrave.simpmusic.fix.recognize.FixText.t("Microphone", "میکروفون"), !usePlayer) {
+                            if (usePlayer) {
+                                usePlayer = false
+                                attempt++
+                            }
+                        }
+                    }
+                }
                 Column(
                     modifier =
                         Modifier
@@ -270,7 +305,7 @@ actual fun SongRecognitionSheet(
                 ) {
                     val state = recognition
                     when {
-                        !micGranted -> {
+                        !usePlayer && !micGranted -> {
                             RecognitionOrb(SimpIcons.MicOff, muted = true)
                             Message(stringResource(Res.string.recognize_mic_needed), stringResource(Res.string.recognize_mic_hint), colors)
                             if (micBlocked) {
@@ -433,5 +468,24 @@ private fun SheetButton(
             Spacer(Modifier.width(8.dp))
         }
         Text(text = text, color = LocalContentColor.current)
+    }
+}
+
+/** SimpMusic Fix: one of the two sources (SimpMusic's own audio / the microphone). */
+@Composable
+private fun SourceChip(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(if (selected) cs.primary else cs.surfaceContainerHighest)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+    ) {
+        Text(text, color = if (selected) cs.onPrimary else cs.onSurfaceVariant, style = typo().labelMedium)
     }
 }

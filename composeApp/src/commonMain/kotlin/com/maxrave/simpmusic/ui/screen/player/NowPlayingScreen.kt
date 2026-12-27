@@ -763,6 +763,11 @@ fun NowPlayingScreenContent(
                     com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination(genreId = genre.id),
                 )
             },
+            onFixSearch = { query ->
+                onDismiss()
+                com.maxrave.simpmusic.fix.recognize.StreamRecognition.pendingSearch.value = query
+                navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.search.SearchDestination) { launchSingleTop = true }
+            },
         )
 
     // Below `state`/`actions`: the landscape lyrics layout renders the current style's own track row

@@ -414,24 +414,32 @@ fun SearchScreen(
             song = sheetSong,
         )
     }
+    // SimpMusic Fix: also run by a song tapped in a live stream's history on the player screen.
+    val fixRunSearch: (String) -> Unit = { query ->
+            searchText = query
+            focusManager.clearFocus()
+            isSearchSubmitted = true
+            searchViewModel.insertSearchHistory(query)
+            when (searchScreenState.searchType) {
+                SearchType.ALL -> searchViewModel.searchAll(query)
+                SearchType.SONGS -> searchViewModel.searchSongs(query)
+                SearchType.VIDEOS -> searchViewModel.searchVideos(query)
+                SearchType.ALBUMS -> searchViewModel.searchAlbums(query)
+                SearchType.ARTISTS -> searchViewModel.searchArtists(query)
+                SearchType.PLAYLISTS -> searchViewModel.searchPlaylists(query)
+                SearchType.FEATURED_PLAYLISTS -> searchViewModel.searchFeaturedPlaylist(query)
+                SearchType.PODCASTS -> searchViewModel.searchPodcast(query)
+            }
+    }
+    val fixPendingSearch by com.maxrave.simpmusic.fix.recognize.StreamRecognition.pendingSearch.collectAsStateWithLifecycle()
+    LaunchedEffect(fixPendingSearch) {
+        val q = fixPendingSearch ?: return@LaunchedEffect
+        com.maxrave.simpmusic.fix.recognize.StreamRecognition.pendingSearch.value = null
+        fixRunSearch(q)
+    }
     if (showRecognition) {
         SongRecognitionSheet(
-            onFind = { query ->
-                searchText = query
-                focusManager.clearFocus()
-                isSearchSubmitted = true
-                searchViewModel.insertSearchHistory(query)
-                when (searchScreenState.searchType) {
-                    SearchType.ALL -> searchViewModel.searchAll(query)
-                    SearchType.SONGS -> searchViewModel.searchSongs(query)
-                    SearchType.VIDEOS -> searchViewModel.searchVideos(query)
-                    SearchType.ALBUMS -> searchViewModel.searchAlbums(query)
-                    SearchType.ARTISTS -> searchViewModel.searchArtists(query)
-                    SearchType.PLAYLISTS -> searchViewModel.searchPlaylists(query)
-                    SearchType.FEATURED_PLAYLISTS -> searchViewModel.searchFeaturedPlaylist(query)
-                    SearchType.PODCASTS -> searchViewModel.searchPodcast(query)
-                }
-            },
+            onFind = fixRunSearch,
             onDismiss = { showRecognition = false },
         )
     }

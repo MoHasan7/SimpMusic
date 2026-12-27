@@ -382,7 +382,13 @@ fun SongFullWidthItems(
                             }
                         }
                         // Ahead of the artist, as on Home's cards.
-                        if (isLive) LiveBadge(modifier = Modifier.padding(end = 6.dp))
+                        // SimpMusic Fix: a broadcast that has ended says how long it ran instead.
+                        val fixStreamed = com.maxrave.simpmusic.fix.recognize.rememberStreamedCaption(songEntity?.videoId ?: track?.videoId)
+                        if (fixStreamed != null) {
+                            Text(text = "$fixStreamed · ", style = typo().bodySmall, maxLines = 1, color = subtitleColor)
+                        } else if (isLive) {
+                            LiveBadge(modifier = Modifier.padding(end = 6.dp))
+                        }
                         Text(
                             text =
                                 (
@@ -506,7 +512,12 @@ fun SuggestItems(
                             ).focusable(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (track.isLive) LiveBadge(modifier = Modifier.padding(end = 6.dp))
+                    val fixStreamed = com.maxrave.simpmusic.fix.recognize.rememberStreamedCaption(track.videoId)
+                    if (fixStreamed != null) {
+                        Text(text = "$fixStreamed · ", style = typo().bodySmall, maxLines = 1, color = subtitleColor)
+                    } else if (track.isLive) {
+                        LiveBadge(modifier = Modifier.padding(end = 6.dp))
+                    }
                     Text(
                         text =
                             (

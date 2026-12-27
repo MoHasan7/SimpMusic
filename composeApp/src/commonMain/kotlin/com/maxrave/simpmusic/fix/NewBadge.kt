@@ -32,6 +32,7 @@ object FixNew {
     const val GENRES = "genre_tags"
     const val ISLAND = "dynamic_island"
     const val RECOMMENDATIONS = "recommendations"
+    const val RECOGNIZE = "recognize_lives"
 
     private fun key(id: String) = "fix_new_seen_$id"
 
