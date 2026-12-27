@@ -118,6 +118,14 @@ jobs:
           echo "previous release $PREV; stored dex: $STORED"
           echo "STORED_DEX=$STORED" >> "$GITHUB_ENV"
 
+      - name: Check the island's placement math (shape + window origin -> inside the window)
+        run: |
+          curl -sSL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip
+          unzip -q -o kc.zip -d kc
+          kc/kotlinc/bin/kotlinc composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/fix/island/IslandMath.kt \
+            fix/ci/IslandMathCheck.kt -include-runtime -d island-check.jar
+          java -jar island-check.jar
+
       - name: Build
         run: |
           ./gradlew exportLibraryDefinitions
@@ -146,8 +154,7 @@ jobs:
         if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') == '' }}
         run: |
           python3 -m pip install --quiet --break-system-packages bsdiff4
-          curl -sSL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip
-          unzip -q kc.zip -d kc
+          [ -x kc/kotlinc/bin/kotlinc ] || { curl -sSL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q -o kc.zip -d kc; }
           kc/kotlinc/bin/kotlinc composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt \
             fix/ci/DeltaCheck.kt -include-runtime -d delta-check.jar
           ls -l delta-check.jar

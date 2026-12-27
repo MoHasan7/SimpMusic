@@ -76,6 +76,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -303,7 +304,12 @@ private fun sungX(
 internal fun IslandContent(
     handler: MediaPlayerHandler,
     geometry: IslandGeometry,
-    origin: IntOffset,
+    /** The window's real top-left on screen (px), read back from the window after each layout/draw. */
+    origin: () -> IntOffset,
+    /** The window's top-left as asked (px): the first fallback when [origin] puts the island outside. */
+    askedOrigin: () -> IntOffset = origin,
+    /** Self-check line after each layout, and whether the island was inside the window. */
+    onDrawCheck: (String, Boolean) -> Unit = { _, _ -> },
     expanded: Boolean,
     hidden: Boolean,
     leaving: Boolean,
@@ -489,7 +495,36 @@ internal fun IslandContent(
         val shape = RoundedCornerShape(cornerPx.coerceAtMost(h / 2f).coerceAtLeast(0f).toDp())
         Box(
             Modifier
-                .offset { IntOffset((left.value - origin.x).roundToInt(), (top.value - origin.y).roundToInt()) }
+                .layout { measurable, constraints ->
+                    // Drawn local to the window: shape (screen px) - the window's real origin.
+                    // Unbounded, so requiredSize gives exactly the shape's size (never centred in the window).
+                    val placeable = measurable.measure(Constraints())
+                    val winW = if (constraints.hasBoundedWidth) constraints.maxWidth else placeable.width
+                    val winH = if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height
+                    val o = origin()
+                    val sw = right.value - left.value
+                    val sh = bottom.value - top.value
+                    var p = IslandMath.local(left.value, top.value, o.x, o.y)
+                    val inside = IslandMath.inside(p[0], p[1], sw, sh, winW, winH)
+                    var how = ""
+                    if (!inside && !dragging) {
+                        val a = askedOrigin()
+                        val q = IslandMath.local(left.value, top.value, a.x, a.y)
+                        if (IslandMath.inside(q[0], q[1], sw, sh, winW, winH)) {
+                            p = q
+                            how = " -> fallback: asked origin (${a.x},${a.y}) -> local ${q[0]},${q[1]}"
+                        } else {
+                            p = IslandMath.clampInside(p[0], p[1], sw, sh, winW, winH)
+                            how = " -> fallback: clamped to local ${p[0]},${p[1]}"
+                        }
+                    }
+                    onDrawCheck(
+                        "shape on-screen ${left.value.roundToInt()},${top.value.roundToInt()} (${sw.roundToInt()}x${sh.roundToInt()}) vs window origin " +
+                            "${o.x},${o.y} (${winW}x$winH) -> local ${(left.value - o.x).roundToInt()},${(top.value - o.y).roundToInt()} (inside=$inside)$how",
+                        inside || dragging,
+                    )
+                    layout(winW, winH) { placeable.place(p[0], p[1]) }
+                }
                 .requiredSize(w.coerceAtLeast(1f).toDp(), h.coerceAtLeast(1f).toDp())
                 .graphicsLayer {
                     alpha = shown * appear.value

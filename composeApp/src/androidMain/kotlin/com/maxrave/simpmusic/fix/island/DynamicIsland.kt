@@ -77,6 +77,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
@@ -226,6 +227,15 @@ object DynamicIsland : KoinComponent {
 
     private fun observe() {
         scope.launch {
+            // One-time (fix-26): fix-25 drew the island off-window, so a position dragged then may
+            // be anywhere; put it back at its home spot (the camera hole). Calibration is kept.
+            if (dataStore.getString(ISLAND_OFFSET_RESET_KEY).first() != "1") {
+                dataStore.putString(ISLAND_OFFSET_X_KEY, "0")
+                dataStore.putString(ISLAND_OFFSET_Y_KEY, "0")
+                dataStore.putString(ISLAND_ANCHOR_KEY, "")
+                dataStore.putString(ISLAND_OFFSET_RESET_KEY, "1")
+                IslandLog.event("moved", "saved island position reset to home once (fix-26); calibration kept")
+            }
             val cal =
                 combine(
                     dataStore.getString(ISLAND_CAL_X_KEY),
@@ -540,8 +550,10 @@ internal class IslandGeometry(
                 (screenWidth - w) / 2 + dx
             }
         var t = top + dy
+        // Kept >= 12 dp from the screen edges once dragged (a widening pill near the right edge
+        // grows leftwards); at home it hugs its anchor and is only kept off the right edge.
+        left = IslandMath.pillLeft(left, w, screenWidth, dp(IslandMath.EDGE_MARGIN_DP), offset.isHome)
         if (!offset.isHome) {
-            left = left.coerceIn(0f, max(0f, screenWidth - w))
             t = t.coerceIn(0f, max(0f, screenHeight * 0.5f - h))
         }
         return RectF(left, t, left + w, t + h)
@@ -836,13 +848,10 @@ internal class IslandHost(
         rect: RectF,
         marginDp: Float = 6f,
     ): Rect {
-        val m = (marginDp * geometry.value.density).toInt()
-        return Rect(
-            (rect.left.toInt() - m).coerceAtLeast(0),
-            (rect.top.toInt() - m).coerceAtLeast(0),
-            rect.right.toInt() + m,
-            rect.bottom.toInt() + m,
-        )
+        val g = geometry.value
+        val m = (marginDp * g.density).toInt()
+        val w = IslandMath.windowFor(rect.left, rect.top, rect.right, rect.bottom, m, g.screenWidth, g.screenHeight)
+        return Rect(w[0], w[1], w[2], w[3])
     }
 
     private fun setParams(r: Rect) {
@@ -977,22 +986,19 @@ internal class IslandHost(
             }.also { mainHandler.postDelayed(it, PLACEMENT_RECHECK_MS) }
     }
 
-    /** The content layer: screen-sized, shifted by the window's real position. */
+    /** The content view: exactly the window's size; the island is drawn in it at shape - origin. */
     private var content: ComposeView? = null
     private var lastPlaceLog: String? = null
+    private var lastDrawLog: String? = null
 
     /**
-     * The island draws in screen coordinates on a screen-sized layer, and the layer is shifted by
-     * where the window really is, read back with getLocationOnScreen in the same layout/draw pass
-     * that shows the window's new size and position. So a window that grows, settles or is moved
-     * by the system never shows the content one frame off (the card jumping or being cut off).
+     * Records where the window really is (read back with getLocationOnScreen after each layout and
+     * before each draw, so also after an updateViewLayout that only moved it). The content reads
+     * it in its layout phase and draws the island at shape - origin, local to the window.
+     * (fix-25 drew on a screen-sized layer shifted by -origin instead; on his OnePlus 8 that layer
+     * never showed, in any position, so fix-26 is back to fix-24's window-local drawing.)
      */
     private fun syncContent(got: IntOffset) {
-        val c = content
-        if (c != null && (c.translationX != -got.x.toFloat() || c.translationY != -got.y.toFloat())) {
-            c.translationX = -got.x.toFloat()
-            c.translationY = -got.y.toFloat()
-        }
         if (got != origin.value) origin.value = got
         val f = root ?: return
         val asked = windowRect.value
@@ -1001,6 +1007,21 @@ internal class IslandHost(
             lastPlaceLog = line
             IslandLog.verbose("place", line)
         }
+    }
+
+    /**
+     * The content's self-check after each layout: where the island's shape is on screen, the
+     * window's origin, and the local position it was drawn at. [inside] false means it would have
+     * been clipped away; the content then fell back (see IslandContent) and this logs a warning.
+     */
+    private fun onDrawCheck(
+        line: String,
+        inside: Boolean,
+    ) {
+        if (line == lastDrawLog) return
+        lastDrawLog = line
+        IslandLog.verbose("draw", line)
+        if (!inside) IslandLog.event("drawOutside", "warning: island drawn outside its window, fell back: $line", minGapMs = 5_000)
     }
 
     private fun reveal(why: String) {
@@ -1186,8 +1207,10 @@ internal class IslandHost(
                     IslandContent(
                         handler = playerHandler,
                         geometry = geometry.value,
-                        // Screen coordinates: the layer itself is shifted by the window's position.
-                        origin = IntOffset(0, 0),
+                        // Local to the window: drawn at shape - the window's real top-left.
+                        origin = { origin.value },
+                        askedOrigin = { windowRect.value.let { IntOffset(it.left, it.top) } },
+                        onDrawCheck = ::onDrawCheck,
                         expanded = expanded.value,
                         hidden = hidden.value,
                         leaving = leaving.value,
@@ -1301,7 +1324,6 @@ internal class IslandHost(
                     super.onConfigurationChanged(newConfig)
                     val l = look.value
                     geometry.value = IslandGeometry.measure(context, l.position, l.cal, aboveStatusBar, l.offset)
-                    content?.layoutParams = FrameLayout.LayoutParams(geometry.value.screenWidth, geometry.value.screenHeight)
                     updateHidden("configuration changed")
                 }
             }
@@ -1314,8 +1336,8 @@ internal class IslandHost(
         }
         frame.setViewTreeLifecycleOwner(this)
         frame.setViewTreeSavedStateRegistryOwner(this)
-        // Screen-sized, shifted by the window's real top-left (syncContent); the window clips it.
-        frame.addView(compose, FrameLayout.LayoutParams(geometry.value.screenWidth, geometry.value.screenHeight))
+        // Exactly the window's size; the island is drawn inside it at shape - origin.
+        frame.addView(compose, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         content = compose
         // A window moved without a new size gets no layout pass: read its position before each draw too.
         frame.viewTreeObserver.addOnPreDrawListener {
@@ -1331,8 +1353,6 @@ internal class IslandHost(
         val r = padded(geometry.value.resting())
         windowRect.value = r
         origin.value = IntOffset(r.left, r.top)
-        compose.translationX = -r.left.toFloat()
-        compose.translationY = -r.top.toFloat()
         setParams(r)
         statusBarVisible = readStatusBarVisible() ?: true
         windowManager.addView(frame, params)

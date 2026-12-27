@@ -61,5 +61,8 @@ const val ISLAND_OFFSET_Y_KEY = "fix_island_offset_y"
 const val ISLAND_ANCHOR_KEY = "fix_island_anchor"
 const val ISLAND_ANCHOR_CENTRE = "CENTRE"
 
+/** "1" once the one-time position reset of fix-26 has run. */
+const val ISLAND_OFFSET_RESET_KEY = "fix_island_offset_reset_26"
+
 /** "TRUE": a lyric line too long for the pill may wrap onto a second line (off when unset). */
 const val ISLAND_TWO_LINE_KEY = "fix_island_two_line"
