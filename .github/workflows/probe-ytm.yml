@@ -1,0 +1,10 @@
+# SimpMusic Fix: quick check of the YouTube Music search the recognized-song matcher uses.
+name: Probe YouTube Music search
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 fix/ci/ytm_probe.py ytm.tsv
