@@ -360,6 +360,7 @@ object DynamicIsland : KoinComponent {
                     seen = false
                     IslandLog.event("notif", "media notification dismissed while paused: hiding the island")
                     notificationGone.value = true
+                    com.maxrave.domain.utils.FixPlayGuard.cancelResume("media notification swiped away")
                 }
             }
         }
@@ -480,6 +481,8 @@ object DynamicIsland : KoinComponent {
         if (userHidden.value) return
         IslandLog.event("dismissed", "dismissed by $how")
         userHidden.value = true
+        // Hiding the island never starts anything, and nothing may start on its own after it.
+        com.maxrave.domain.utils.FixPlayGuard.cancelResume("island hidden by the user ($how)")
         if (!hideToastShown) {
             hideToastShown = true
             app?.let { ctx ->

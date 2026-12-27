@@ -195,7 +195,13 @@ internal object StreamRecognizer : KoinComponent {
                     outState: Bundle,
                 ) {}
 
-                override fun onActivityDestroyed(activity: Activity) {}
+                override fun onActivityDestroyed(activity: Activity) {
+                    // SimpMusic Fix: backed out of / swiped away - nothing may start playing on its own.
+                    if (activity.isFinishing && !activity.isChangingConfigurations) {
+                        com.maxrave.domain.utils.FixPlayGuard.cancelResume("SimpMusic closed (${activity::class.java.simpleName} finished)")
+                        Logger.i("Fix/Player", "app closed (${activity::class.java.simpleName}); playing=${runCatching { handler.controlState.value.isPlaying }.getOrNull()}")
+                    }
+                }
             },
         )
     }

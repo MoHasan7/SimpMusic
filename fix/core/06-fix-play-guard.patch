@@ -1,0 +1,203 @@
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt
+new file mode 100644
+index 0000000..73a2c52
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt
+@@ -0,0 +1,41 @@
++package com.maxrave.domain.utils
++
++import kotlin.concurrent.Volatile
++
++/**
++ * SimpMusic Fix: what the app tells the player about playback the user did NOT ask for.
++ *
++ * After a transient audio-focus loss (a voice message, a video, the assistant) the player pauses
++ * and resumes when focus comes back. That resume is the only programmatic play left, and it must
++ * not outlive the user's intent: the app cancels it when the user closes SimpMusic, hides the
++ * island or swipes the notification, and the player drops it after [maxAutoResumeMs] or when the
++ * user pauses. Every play the player receives is logged under Fix/Player with its caller.
++ */
++object FixPlayGuard {
++    const val TAG = "Fix/Player"
++
++    /** The longest a transient focus loss may last and still resume on its own. */
++    @Volatile
++    var maxAutoResumeMs: Long = 3 * 60_000L
++
++    /** Set by the player: forgets a pending resume-after-focus-loss (reason is logged). */
++    @Volatile
++    var cancelPendingResume: ((reason: String) -> Unit)? = null
++
++    /** A short note on the player's focus/resume state, for diagnostics. */
++    @Volatile
++    var describe: (() -> String)? = null
++
++    /** The last few play requests with their callers (newest last), for diagnostics. */
++    @Volatile
++    var recentPlays: List<String> = emptyList()
++        private set
++
++    fun cancelResume(reason: String) {
++        cancelPendingResume?.invoke(reason)
++    }
++
++    fun recordPlay(line: String) {
++        recentPlays = (recentPlays + line).takeLast(12)
++    }
++}
+diff --git a/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt b/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
+index 618f223..e2c14a8 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
+@@ -100,6 +100,7 @@ import kotlin.random.Random
+ import kotlin.time.TimeSource
+ 
+ private const val TAG = "CrossfadeExoPlayerAdapter"
++private const val FIX_PLAYER_TAG = "Fix/Player"
+ 
+ /**
+  * ExoPlayer implementation of [MediaPlayerInterface] with crossfade support.
+@@ -275,6 +276,14 @@ internal class CrossfadeExoPlayerAdapter(
+     @Volatile
+     private var resumeOnFocusGain = false
+ 
++    /** SimpMusic Fix: when the transient loss happened (elapsedRealtime). */
++    @Volatile
++    private var focusLostAt = 0L
++
++    /** SimpMusic Fix: the next play() comes from the focus regain (already logged). */
++    @Volatile
++    private var playFromFocusGain = false
++
+     private val audioFocusListener =
+         AudioManager.OnAudioFocusChangeListener { focusChange ->
+             when (focusChange) {
+@@ -284,7 +293,16 @@ internal class CrossfadeExoPlayerAdapter(
+                     if (!isCrossfading) currentPlayer?.volume = internalVolume
+                     if (resumeOnFocusGain) {
+                         resumeOnFocusGain = false
+-                        play()
++                        // SimpMusic Fix: resume only shortly after the loss; a focus that comes back
++                        // much later (the other app released it when it closed) must not start music.
++                        val lostFor = android.os.SystemClock.elapsedRealtime() - focusLostAt
++                        if (lostFor <= com.maxrave.domain.utils.FixPlayGuard.maxAutoResumeMs) {
++                            Logger.i(FIX_PLAYER_TAG, "play requested by audio focus regained (paused by a transient loss ${lostFor / 1000} s ago)")
++                            playFromFocusGain = true
++                            play()
++                        } else {
++                            Logger.i(FIX_PLAYER_TAG, "audio focus came back after ${lostFor / 1000} s: staying paused (auto-resume only within ${com.maxrave.domain.utils.FixPlayGuard.maxAutoResumeMs / 1000} s)")
++                        }
+                     }
+                 }
+ 
+@@ -299,8 +317,12 @@ internal class CrossfadeExoPlayerAdapter(
+                     // Temporary loss (e.g. an incoming call): pause and remember to resume. Focus is
+                     // not held until it comes back, so a play meanwhile asks for it again (#2207).
+                     hasAudioFocus = false
+-                    resumeOnFocusGain = internalState == InternalState.PLAYING
++                    val wasPlaying = internalState == InternalState.PLAYING
++                    // pause() forgets a pending resume (a pause is "stay paused"), so arm it after.
+                     pause()
++                    resumeOnFocusGain = wasPlaying
++                    focusLostAt = android.os.SystemClock.elapsedRealtime()
++                    if (wasPlaying) Logger.i(FIX_PLAYER_TAG, "paused by a transient audio focus loss; resumes if focus returns within ${com.maxrave.domain.utils.FixPlayGuard.maxAutoResumeMs / 1000} s")
+                 }
+ 
+                 AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK -> {
+@@ -311,6 +333,41 @@ internal class CrossfadeExoPlayerAdapter(
+             }
+         }
+ 
++    init {
++        // SimpMusic Fix: the app cancels a pending resume when the user closes SimpMusic, hides the
++        // island or swipes the notification away.
++        com.maxrave.domain.utils.FixPlayGuard.cancelPendingResume = { reason ->
++            if (resumeOnFocusGain) {
++                resumeOnFocusGain = false
++                Logger.i(FIX_PLAYER_TAG, "pending resume after audio focus loss cancelled: $reason")
++            }
++        }
++        com.maxrave.domain.utils.FixPlayGuard.describe = {
++            "state $internalState, playWhenReady $internalPlayWhenReady, focus ${if (hasAudioFocus) "held" else "not held"}, " +
++                "resume armed ${if (resumeOnFocusGain) "yes (lost ${(android.os.SystemClock.elapsedRealtime() - focusLostAt) / 1000} s ago)" else "no"}"
++        }
++    }
++
++    /** SimpMusic Fix: who called play(), from the stack (the first frames outside the player). */
++    private fun fixPlayCaller(): String =
++        runCatching {
++            Throwable()
++                .stackTrace
++                .asSequence()
++                .drop(1)
++                .map { (it.className.substringAfterLast('.').substringBefore('$')) to it.methodName }
++                .filterNot { (c, _) ->
++                    c == "CrossfadeExoPlayerAdapter" || c.startsWith("DelegatingForwardingPlayer") || c == "ForwardingPlayer" ||
++                        c.startsWith("Continuation") || c.startsWith("BaseContinuation") || c.startsWith("DispatchedTask") ||
++                        c.startsWith("CoroutineScheduler") || c.startsWith("Handler") || c.startsWith("Looper") || c == "Method" ||
++                        c.startsWith("ZygoteInit") || c.startsWith("RuntimeInit") || c == "ActivityThread"
++                }.map { (c, m) -> if (m == "invokeSuspend" || m == "invoke") c else "$c.$m" }
++                .distinct()
++                .take(5)
++                .joinToString(" < ")
++                .ifEmpty { "unknown" }
++        }.getOrDefault("unknown")
++
+     private val audioFocusRequest: AudioFocusRequest by lazy {
+         AudioFocusRequest
+             .Builder(AudioManager.AUDIOFOCUS_GAIN)
+@@ -821,6 +878,14 @@ internal class CrossfadeExoPlayerAdapter(
+ 
+     override fun play() {
+         Logger.d(TAG, "play() called (state: $internalState, playWhenReady: $internalPlayWhenReady)")
++        // SimpMusic Fix: every play is logged with what asked for it, so diagnostics can prove an
++        // unwanted start. Already playing = nothing starts, not logged.
++        if (internalState != InternalState.PLAYING || !internalPlayWhenReady) {
++            val who = if (playFromFocusGain) "audio focus regained" else fixPlayCaller()
++            playFromFocusGain = false
++            if (who != "audio focus regained") Logger.i(FIX_PLAYER_TAG, "play requested by $who (state $internalState)")
++            com.maxrave.domain.utils.FixPlayGuard.recordPlay("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $who")
++        }
+         castRemotePlayer?.let { remote ->
+             internalPlayWhenReady = true
+             remote.play()
+@@ -870,6 +935,12 @@ internal class CrossfadeExoPlayerAdapter(
+ 
+     override fun pause() {
+         Logger.d(TAG, "pause() called (state: $internalState, playWhenReady: $internalPlayWhenReady)")
++        // SimpMusic Fix: a pause means "stay paused" - it ends any wait to resume after a focus loss
++        // (the focus-loss handler arms it again after its own pause).
++        if (resumeOnFocusGain) {
++            resumeOnFocusGain = false
++            Logger.i(FIX_PLAYER_TAG, "pending resume after audio focus loss cancelled: paused")
++        }
+         castRemotePlayer?.let { remote ->
+             internalPlayWhenReady = false
+             remote.pause()
+diff --git a/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt b/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt
+index e36be32..aa170db 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt
+@@ -193,6 +193,9 @@ internal class SimpleMediaService :
+     @UnstableApi
+     override fun onTaskRemoved(rootIntent: Intent?) {
+         Logger.w("Service", "Simple Media Service Task Removed")
++        // SimpMusic Fix: SimpMusic swiped away from recents - nothing may start playing on its own after this.
++        com.maxrave.domain.utils.FixPlayGuard.cancelResume("SimpMusic removed from recents")
++        Logger.i("Fix/Player", "task removed (playing=${runCatching { simpleMediaServiceHandler.controlState.value.isPlaying }.getOrNull()})")
+         if (simpleMediaServiceHandler.shouldReleaseOnTaskRemoved()) {
+             release()
+             super.onTaskRemoved(rootIntent)
+diff --git a/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt b/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt
+index 8f917d2..08a18a0 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt
+@@ -288,6 +288,8 @@ internal class SimpleMediaSessionCallback(
+         isForPlayback: Boolean,
+     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+         Logger.w(TAG, "onPlaybackResumption: ${controller.packageName}, isForPlayback=$isForPlayback")
++        // SimpMusic Fix: a system media button / resumption control asked to play (logged as the cause).
++        if (isForPlayback) Logger.i("Fix/Player", "play requested by media resumption from ${controller.packageName} (system media button or media controls)")
+         if (isForPlayback) resumeSavedQueue()
+         return Futures.immediateFuture(
+             MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET),

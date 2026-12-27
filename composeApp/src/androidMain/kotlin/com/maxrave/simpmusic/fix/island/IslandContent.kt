@@ -646,7 +646,10 @@ internal fun IslandContent(
                             scope.launch { handler.onPlayerEvent(PlayerEvent.ToggleLike) }
                         },
                         onPrevious = { scope.launch { handler.onPlayerEvent(PlayerEvent.Previous) } },
-                        onPlayPause = { scope.launch { handler.onPlayerEvent(PlayerEvent.PlayPause) } },
+                        onPlayPause = {
+                            if (!control.isPlaying) Logger.i("Fix/Player", "play requested by the island card's play button (user tap)")
+                            scope.launch { handler.onPlayerEvent(PlayerEvent.PlayPause) }
+                        },
                         onNext = { scope.launch { handler.onPlayerEvent(PlayerEvent.Next) } },
                         onOpenApp = onOpenApp,
                         onOpenSettings = onOpenSettings,
@@ -979,6 +982,20 @@ private fun ExpandedCard(
 ) {
     // The ••• menu, drawn inside the card (no popup window: the island is an overlay window).
     var menuOpen by remember { mutableStateOf(false) }
+    // SimpMusic Fix: the card is composed (invisible) while it fades in/out; its buttons only take a
+    // tap once it is fully shown, so a tap on the pill while it opens/closes can't press play.
+    val shownFully = alpha >= 0.95f
+    fun guarded(
+        name: String,
+        action: () -> Unit,
+    ): () -> Unit =
+        {
+            if (shownFully) {
+                action()
+            } else {
+                Logger.i(ISLAND_TAG, "card $name ignored: card not fully shown (alpha ${(alpha * 100).toInt()}%)")
+            }
+        }
     LaunchedEffect(alpha < 0.5f) { if (alpha < 0.5f) menuOpen = false }
     Box(
         Modifier
@@ -1070,18 +1087,18 @@ private fun ExpandedCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // The same like as the player's heart (synced both ways through the player).
-                IconButton(onClick = onLike) {
+                IconButton(onClick = guarded("like", onLike)) {
                     Icon(
                         if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
                         contentDescription = if (liked) "Unlike" else "Like",
                         tint = if (liked) LIKED_RED else Color.White.copy(alpha = 0.85f),
                     )
                 }
-                IconButton(onClick = onPrevious) {
+                IconButton(onClick = guarded("previous", onPrevious)) {
                     Icon(SimpIcons.SkipPrevious, contentDescription = "Previous", tint = Color.White)
                 }
                 IconButton(
-                    onClick = onPlayPause,
+                    onClick = guarded("play/pause", onPlayPause),
                     modifier =
                         Modifier
                             .size(50.dp)
@@ -1094,10 +1111,10 @@ private fun ExpandedCard(
                         tint = Color.Black,
                     )
                 }
-                IconButton(onClick = onNext) {
+                IconButton(onClick = guarded("next", onNext)) {
                     Icon(SimpIcons.SkipNext, contentDescription = "Next", tint = Color.White)
                 }
-                IconButton(onClick = onOpenApp) {
+                IconButton(onClick = guarded("open app", onOpenApp)) {
                     Icon(SimpIcons.OpenInNew, contentDescription = "Open SimpMusic", tint = Color.White.copy(alpha = 0.85f))
                 }
             }

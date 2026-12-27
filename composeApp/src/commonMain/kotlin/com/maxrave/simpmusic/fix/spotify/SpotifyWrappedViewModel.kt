@@ -57,23 +57,15 @@ class SpotifyWrappedViewModel(
         }
     }
 
-    /** Resumes SimpMusic's player if [pauseAppPlayback] paused it. */
-    fun resumeAppPlayback() {
-        if (!pausedAppPlayback) return
+    /**
+     * The stories closed. The music they paused stays paused (it used to be resumed here and in
+     * onCleared - which also ran when the app was closed while the stories were open, so music
+     * started by itself). Any resume the stories' audio focus armed is cancelled too.
+     */
+    fun storiesClosed() {
+        if (pausedAppPlayback) Logger.i(TAG, "stories closed; app playback stays paused until you press play")
         pausedAppPlayback = false
-        kotlinx.coroutines.GlobalScope.launch {
-            runCatching {
-                if (!mediaPlayerHandler.controlState.value.isPlaying) {
-                    mediaPlayerHandler.onPlayerEvent(PlayerEvent.PlayPause)
-                    Logger.i(TAG, "app playback resumed after the stories")
-                }
-            }.onFailure { Logger.w(TAG, "could not resume app playback: ${it.message}") }
-        }
-    }
-
-    override fun onCleared() {
-        resumeAppPlayback()
-        super.onCleared()
+        com.maxrave.domain.utils.FixPlayGuard.cancelResume("Wrapped stories closed")
     }
 
     private val _state = MutableStateFlow<SpotifyWrappedUiState>(SpotifyWrappedUiState.Loading)

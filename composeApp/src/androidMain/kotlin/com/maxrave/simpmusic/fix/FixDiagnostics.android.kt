@@ -496,6 +496,11 @@ actual object FixDiagnostics {
                 }.ifEmpty { "none" }
             }
 
+            section("Player (programmatic play)")
+            safe("Player focus / resume") { com.maxrave.domain.utils.FixPlayGuard.describe?.invoke() ?: "player not created yet" }
+            safe("Auto-resume limit after a transient audio focus loss") { "${com.maxrave.domain.utils.FixPlayGuard.maxAutoResumeMs / 1000} s" }
+            safe("Last play requests (who asked)") { com.maxrave.domain.utils.FixPlayGuard.recentPlays.joinToString("\n").ifEmpty { "none since start" } }
+
             section("Settings (secrets removed)")
             if (prefs.isEmpty()) append("(could not read the settings file)\n")
             prefs.toSortedMap().forEach { (k, v) -> line(k, Redact.setting(k, v)) }

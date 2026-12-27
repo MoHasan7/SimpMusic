@@ -132,7 +132,9 @@ fun SpotifyWrappedScreen(
             is SpotifyWrappedUiState.Ready -> {
                 DisposableEffect(Unit) {
                     viewModel.pauseAppPlayback()
-                    onDispose { viewModel.resumeAppPlayback() }
+                    // SimpMusic Fix rule: nothing starts playback unless the user presses play. Closing
+                    // the stories (or the whole app while they are open) leaves the music paused.
+                    onDispose { viewModel.storiesClosed() }
                 }
                 WrappedStories(stories = s.stories, onClose = { navController.navigateUp() })
             }

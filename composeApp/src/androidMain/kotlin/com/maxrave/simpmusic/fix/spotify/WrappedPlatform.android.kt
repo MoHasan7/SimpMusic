@@ -234,7 +234,9 @@ actual fun WrappedStoryAudio(
     val focus =
         remember {
             AudioFocusRequest
-                .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
+                // GAIN, not GAIN_TRANSIENT: a transient request made the player arm a resume, which
+                // started the music by itself when the stories closed (or the app was closed).
+                .Builder(AudioManager.AUDIOFOCUS_GAIN)
                 .setAudioAttributes(attributes)
                 .setOnAudioFocusChangeListener { }
                 .build()
