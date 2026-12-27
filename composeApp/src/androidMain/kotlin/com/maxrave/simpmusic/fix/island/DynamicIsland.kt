@@ -41,6 +41,9 @@ import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Display
 import android.view.Gravity
@@ -62,6 +65,9 @@ import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.logger.Logger
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -122,6 +128,10 @@ object DynamicIsland : KoinComponent {
     ) {
         /** What the window is built from: a change here rebuilds it. */
         val build get() = listOf(position, lyrics, cal, accessibility, calibrating)
+
+        fun describe() =
+            "enabled=$enabled, in app=$foreground, playing=$playing, hasTrack=$hasTrack, accessibility=$accessibility, " +
+                "position=${position ?: "auto"}, lyrics=$lyrics, cal=$cal, calibrating=$calibrating"
     }
 
     /** Called once from Application.onCreate, after Koin has started. */
@@ -212,18 +222,67 @@ object DynamicIsland : KoinComponent {
                 set.copy(calibrating = cali, foreground = fg, playing = playing, hasTrack = hasTrack)
             }.distinctUntilChanged()
                 .collectLatest { want ->
+                    // collectLatest cancels the delays below when the inputs change again, so a
+                    // value that flaps (buffering, a re-emitting flow, the service reconnecting)
+                    // never gets to attach or detach the window: only a state that holds does.
+                    IslandLog.verbose("inputs", "inputs: ${want.describe()}")
                     val show = want.calibrating || (want.enabled && !want.foreground && want.playing && want.hasTrack)
                     if (show) {
-                        if (host != null && shownWith?.build != want.build) detach(want, animate = false)
+                        val rebuild = host != null && shownWith?.build != want.build
+                        if (host == null || rebuild) delay(SHOW_STABLE_MS)
+                        if (rebuild) {
+                            IslandLog.event("rebuild", "rebuild #${++rebuilds}: settings changed ${shownWith?.build} -> ${want.build}")
+                            detach(want, animate = false, reason = "rebuild")
+                        }
                         attach(want)
                     } else {
-                        // Paused from the island itself: keep it a moment so play can be pressed again.
-                        if (host != null && want.enabled && !want.foreground && want.hasTrack && !want.calibrating) delay(PAUSE_GRACE_MS)
-                        detach(want, animate = true)
+                        if (host != null) {
+                            // Turned off, opened the app, or calibration ended: go at once.
+                            val explicit = !want.enabled || want.foreground || (shownWith?.calibrating == true && !want.calibrating)
+                            when {
+                                explicit -> {}
+                                // Paused from the island itself: keep it a moment so play can be pressed again.
+                                want.hasTrack && !want.playing -> delay(PAUSE_GRACE_MS)
+                                else -> delay(HIDE_STABLE_MS)
+                            }
+                        }
+                        detach(want, animate = true, reason = hideReason(want))
                     }
                 }
         }
+        // Which app is in front, as the accessibility service sees it: never used for visibility
+        // (SimpMusic's own screens are known from its activities), only recorded while recording.
+        scope.launch {
+            IslandAccessibilityService.foregroundPackage.collect { pkg ->
+                if (pkg != null) IslandLog.verbose("fgpkg", "window in front: $pkg")
+            }
+        }
     }
+
+    private fun hideReason(want: Want): String =
+        when {
+            !want.enabled && !want.calibrating -> "setting off"
+            want.foreground -> "SimpMusic is open"
+            !want.hasTrack -> "nothing queued"
+            !want.playing -> "paused (after ${PAUSE_GRACE_MS / 1000}s grace)"
+            else -> "?"
+        }
+
+    /** One line for the diagnostics report: what the island is doing right now. */
+    internal fun describeState(): String =
+        buildString {
+            append("window ${if (host != null) "attached" else "not attached"}")
+            shownWith?.let { append(", built with ${it.describe()}") }
+            host?.let { append(", ${it.describe()}") }
+            append(", attaches=$attaches detaches=$detaches rebuilds=$rebuilds, in app=${foreground.value}, calibrating=${calibrating.value}")
+        }
+
+    /** Whether a SimpMusic screen is in front. */
+    internal val inApp: Boolean get() = foreground.value
+
+    private var attaches = 0
+    private var detaches = 0
+    private var rebuilds = 0
 
     private fun attach(want: Want) {
         val context = app ?: return
@@ -231,7 +290,7 @@ object DynamicIsland : KoinComponent {
         val service = IslandAccessibilityService.instance
         val useService = want.accessibility && service != null
         if (!useService && !Settings.canDrawOverlays(context)) {
-            Logger.w(ISLAND_TAG, "not shown: neither the island accessibility service nor \"Display over other apps\" is on")
+            IslandLog.event("noperm", "not shown: neither the island accessibility service nor \"Display over other apps\" is on", minGapMs = 60_000)
             return
         }
         runCatching {
@@ -252,26 +311,33 @@ object DynamicIsland : KoinComponent {
                     calibrating = want.calibrating,
                 ).also { it.show() }
             shownWith = want
-            Logger.i(ISLAND_TAG, "shown via ${if (useService) "accessibility overlay (above the status bar)" else "display over other apps (under the status bar)"}, lyrics ${if (want.lyrics) "on" else "off"}${if (want.calibrating) ", calibrating" else ""}")
+            IslandLog.event(
+                "attach",
+                "attach #${++attaches}: shown via ${if (useService) "accessibility overlay (above the status bar)" else "display over other apps (under the status bar)"}; ${want.describe()}; ${host?.describe()}",
+            )
         }.onFailure {
             host = null
             Logger.e(ISLAND_TAG, "could not show the island: ${it::class.simpleName}: ${it.message}")
         }
     }
 
-    private suspend fun detach(
+    private fun detach(
         want: Want,
         animate: Boolean,
+        reason: String,
     ) {
         val current = host ?: return
         host = null
-        if (animate) {
-            current.leaving.value = true
-            delay(LEAVE_MS)
+        shownWith = null
+        IslandLog.event("detach", "detach #${++detaches}: $reason; ${want.describe()}; ${current.describe()}")
+        // Removed on the island's own scope, never in the collector: a newer input cancels the
+        // collector, and a window left half-removed would stay on screen (invisible but there).
+        if (animate) current.leaving.value = true
+        scope.launch {
+            if (animate) delay(LEAVE_MS)
+            runCatching { current.dismiss() }
+                .onFailure { Logger.e(ISLAND_TAG, "could not remove the island: ${it.message}") }
         }
-        runCatching { current.dismiss() }
-            .onFailure { Logger.e(ISLAND_TAG, "could not remove the island: ${it.message}") }
-        Logger.i(ISLAND_TAG, "hidden (enabled=${want.enabled}, in app=${want.foreground}, playing=${want.playing})")
     }
 
     internal fun openApp(context: Context) {
@@ -284,6 +350,8 @@ object DynamicIsland : KoinComponent {
     }
 
     private const val PAUSE_GRACE_MS = 6_000L
+    private const val SHOW_STABLE_MS = 250L
+    private const val HIDE_STABLE_MS = 1_500L
     internal const val LEAVE_MS = 260L
 }
 
@@ -419,8 +487,8 @@ internal class IslandGeometry(
                     else -> auto
                 }
             val g = IslandGeometry(sw, bounds.height(), density, statusBar, hole, position, cal, aboveStatusBar)
-            Logger.i(
-                ISLAND_TAG,
+            IslandLog.event(
+                "geometry",
                 "geometry: screen ${sw}x${bounds.height()}px, density $density, status bar ${statusBar}px, " +
                     "hole ${raw?.let { "(${it.cx.toInt()},${it.cy.toInt()}) r=${it.r.toInt()} from ${it.source}" } ?: "none"}, " +
                     "calibration $cal, position $position (setting ${positionSetting ?: "auto"}), pill h=${g.pillH.toInt()}px top=${g.pillTop.toInt()}px, " +
@@ -578,35 +646,119 @@ internal class IslandHost(
                 title = "SimpMusic Fix island"
             }
 
-    /**
-     * Makes the window cover [rect] (screen px) plus a small margin. Called when the island's target
-     * shape changes (covering both the old and the new shape) and when it settles, never per frame,
-     * so Android does not re-lay the window out while the island animates.
-     */
-    fun cover(rect: RectF) {
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var pendingShrink: Runnable? = null
+    private var sampler: Job? = null
+    private var resizes = 0
+    private var hides = 0
+    private var shows = 0
+    private var lastTarget: RectF? = null
+
+    private fun padded(rect: RectF): Rect {
         val m = (6 * geometry.value.density).toInt()
-        val r =
-            Rect(
-                (rect.left.toInt() - m).coerceAtLeast(0),
-                (rect.top.toInt() - m).coerceAtLeast(0),
-                rect.right.toInt() + m,
-                rect.bottom.toInt() + m,
-            )
+        return Rect(
+            (rect.left.toInt() - m).coerceAtLeast(0),
+            (rect.top.toInt() - m).coerceAtLeast(0),
+            rect.right.toInt() + m,
+            rect.bottom.toInt() + m,
+        )
+    }
+
+    private fun applyWindow(
+        r: Rect,
+        why: String,
+    ) {
         if (r == windowRect.value) return
         windowRect.value = r
         params.x = r.left
         params.y = r.top
         params.width = r.width().coerceAtLeast(1)
         params.height = r.height().coerceAtLeast(1)
+        resizes++
+        IslandLog.verbose("resize", "window $why #$resizes -> ${r.toShortString()}")
         root?.let { runCatching { windowManager.updateViewLayout(it, params) } }
     }
 
-    private fun updateHidden() {
+    /**
+     * Makes the window cover [rect] (screen px) plus a small margin. Idempotent, with hysteresis:
+     * it grows at once to hold both what it holds now and [rect], and shrinks to [rect] only once
+     * no other shape has been asked for in [SHRINK_SETTLE_MS], so a lyric line that changes, or a
+     * spring that settles, never makes Android re-lay the window out twice in a row. The target
+     * shape never depends on the window rect, so this cannot feed back into itself.
+     */
+    fun cover(rect: RectF) {
+        lastTarget = RectF(rect)
+        val want = padded(rect)
+        pendingShrink?.let { mainHandler.removeCallbacks(it) }
+        pendingShrink = null
+        val cur = windowRect.value
+        if (cur.isEmpty || !cur.contains(want)) {
+            val grown = if (cur.isEmpty) Rect(want) else Rect(cur).apply { union(want) }
+            applyWindow(grown, "grow")
+        }
+        if (windowRect.value != want) {
+            pendingShrink =
+                Runnable {
+                    pendingShrink = null
+                    if (root != null) applyWindow(want, "settle")
+                }.also { mainHandler.postDelayed(it, SHRINK_SETTLE_MS) }
+        }
+    }
+
+    /**
+     * Whether the status bar is showing, read from the display's own insets state
+     * (WindowManager.currentWindowMetrics), not from this window's insets: a small
+     * TYPE_ACCESSIBILITY_OVERLAY window above the status bar is not given the status bar's insets
+     * the way an app window is, and OxygenOS reported them differently on every resize, which hid
+     * and showed the island over and over. Null when Android cannot tell (before Android 11).
+     */
+    private fun readStatusBarVisible(): Boolean? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            val insets = windowManager.currentWindowMetrics.windowInsets
+            val type = android.view.WindowInsets.Type.statusBars()
+            insets.isVisible(type) || insets.getInsets(type).top > 0
+        }.getOrNull()
+    }
+
+    /** Polls [readStatusBarVisible] and debounces it: hidden only after [HIDE_AFTER_MS] hidden, back after [SHOW_AFTER_MS] showing. */
+    private fun startSampler() {
+        sampler =
+            scope.launch {
+                var raw: Boolean? = statusBarVisible
+                var rawSince = SystemClock.elapsedRealtime()
+                while (isActive) {
+                    delay(SAMPLE_MS)
+                    val v = withContext(Dispatchers.Default) { readStatusBarVisible() } ?: true
+                    val now = SystemClock.elapsedRealtime()
+                    if (v != raw) {
+                        IslandLog.verbose("sbraw", "status bar ${if (v) "showing" else "hidden"} (display insets, raw)")
+                        raw = v
+                        rawSince = now
+                    }
+                    val held = now - rawSince
+                    if (v != statusBarVisible && held >= (if (v) SHOW_AFTER_MS else HIDE_AFTER_MS)) {
+                        statusBarVisible = v
+                        updateHidden("status bar ${if (v) "showing" else "hidden"} for ${held}ms")
+                    }
+                }
+            }
+    }
+
+    private fun updateHidden(cause: String) {
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val hide = !calibrating && (landscape || !statusBarVisible)
         if (hide != hidden.value) {
             hidden.value = hide
-            Logger.i(ISLAND_TAG, if (hide) "hidden: ${if (landscape) "landscape" else "status bar hidden"}" else "visible again")
+            if (hide) hides++ else shows++
+            IslandLog.event(
+                "hidden",
+                if (hide) {
+                    "hidden #$hides: ${if (landscape) "landscape" else "status bar hidden (fullscreen app)"} ($cause); ${describe()}"
+                } else {
+                    "visible again #$shows ($cause); ${describe()}"
+                },
+            )
             if (hide) expanded.value = false
             params.flags =
                 if (hide) {
@@ -617,6 +769,13 @@ internal class IslandHost(
             root?.let { runCatching { windowManager.updateViewLayout(it, params) } }
         }
     }
+
+    /** The window and island state, for the logs and the diagnostics report. */
+    fun describe(): String =
+        "host ${if (aboveStatusBar) "accessibility" else "overlay"}, window ${windowRect.value.toShortString()}, " +
+            "shape ${lastTarget?.let { "[${it.left.toInt()},${it.top.toInt()}][${it.right.toInt()},${it.bottom.toInt()}]" } ?: "-"}, " +
+            "statusBarVisible=$statusBarVisible, hidden=${hidden.value}, expanded=${expanded.value}, position=${geometry.value.position}, " +
+            "resizes=$resizes hides=$hides shows=$shows"
 
     fun show() {
         savedStateController.performRestore(null)
@@ -657,16 +816,13 @@ internal class IslandHost(
                 override fun onConfigurationChanged(newConfig: Configuration?) {
                     super.onConfigurationChanged(newConfig)
                     geometry.value = IslandGeometry.measure(context, positionSetting, cal, aboveStatusBar)
-                    updateHidden()
+                    updateHidden("configuration changed")
                 }
             }
         frame.setOnApplyWindowInsetsListener { view, insets ->
+            // Recorded only: this small window's own insets are not trusted (see readStatusBarVisible).
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val visible = insets.isVisible(android.view.WindowInsets.Type.statusBars())
-                if (visible != statusBarVisible) {
-                    statusBarVisible = visible
-                    updateHidden()
-                }
+                IslandLog.verbose("ownInsets", "own window insets say status bar visible=${insets.isVisible(android.view.WindowInsets.Type.statusBars())} (ignored)")
             }
             view.onApplyWindowInsets(insets)
         }
@@ -683,15 +839,28 @@ internal class IslandHost(
         params.y = r.top
         params.width = r.width()
         params.height = r.height()
+        statusBarVisible = readStatusBarVisible() ?: true
         windowManager.addView(frame, params)
-        updateHidden()
+        updateHidden("shown")
+        startSampler()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
     }
 
     fun dismiss() {
+        sampler?.cancel()
+        sampler = null
+        pendingShrink?.let { mainHandler.removeCallbacks(it) }
+        pendingShrink = null
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_DESTROY)
         root?.let { windowManager.removeViewImmediate(it) }
         root = null
+    }
+
+    private companion object {
+        const val SHRINK_SETTLE_MS = 500L
+        const val SAMPLE_MS = 250L
+        const val HIDE_AFTER_MS = 700L
+        const val SHOW_AFTER_MS = 300L
     }
 }

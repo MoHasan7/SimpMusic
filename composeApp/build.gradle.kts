@@ -79,6 +79,8 @@ kotlin {
         }
         androidMain.dependencies {
             implementation(libs.commons.io)
+            // SimpMusic Fix: the diagnostics timeline listens to the app's log (Kermit).
+            implementation(libs.kermit.logging)
             // Was in commonMain; androidx ui-tooling-preview ships no iOS variant.
             implementation(libs.ui.tooling.preview)
             api(libs.coil.network.okhttp)

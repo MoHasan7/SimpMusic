@@ -267,6 +267,7 @@ internal fun IslandContent(
     val right = remember { Animatable(geometry.resting().right) }
     val bottom = remember { Animatable(geometry.resting().bottom) }
     LaunchedEffect(targetKey) {
+        IslandLog.verbose("target", "shape -> $targetKey (expanded=$expanded, lyric=${lyric != null}, calibrating=$calibrating)")
         // First cover both shapes, then animate inside that window, then shrink it to the result.
         cover(
             RectF(

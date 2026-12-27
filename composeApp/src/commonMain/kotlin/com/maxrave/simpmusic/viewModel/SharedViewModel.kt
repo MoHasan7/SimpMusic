@@ -2306,7 +2306,7 @@ class SharedViewModel(
         Logger.d(tag, "Lyrics from ${source.id} for ${song.videoId}: ${lyrics?.syncType}")
         Logger.i(
             com.maxrave.simpmusic.fix.lyrics.LYRICS_TAG,
-            "source ${source.id} for ${song.videoId}: " + (lyrics?.let { "${it.lines?.size} lines, ${it.syncType}" } ?: "nothing"),
+            "source ${source.id} for ${song.videoId} (\"${song.title}\"): " + (lyrics?.let { "${it.lines?.size} lines, ${it.syncType}" } ?: "nothing"),
         )
         if (lyrics == null || lyrics.isDeleted(song.videoId, source.provider)) return null
         return SourceLyrics(lyrics, translated, source.provider)

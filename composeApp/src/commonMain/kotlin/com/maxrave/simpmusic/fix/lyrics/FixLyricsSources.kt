@@ -81,13 +81,13 @@ object FixLyricsSources {
                         LyricsSource.LYRICS_OVH -> lyricsOvh(title, artist)
                         else -> null
                     }
-                }.onFailure { Logger.w(LYRICS_TAG, "${source.id} failed: ${it::class.simpleName}: ${it.message}") }
+                }.onFailure { Logger.w(LYRICS_TAG, "${source.id} failed for \"$title\" - $artist: ${it::class.simpleName}: ${it.message}") }
                     .getOrNull()
             }?.let(LyricsPromoFilter::clean)
                 ?.takeIf { !it.lines.isNullOrEmpty() }
         Logger.i(
             LYRICS_TAG,
-            "${source.id}: " + (answer?.let { "${it.lines?.size} lines, ${it.syncType}" } ?: "nothing"),
+            "${source.id} for \"$title\" - $artist (${durationSeconds ?: "?"}s): " + (answer?.let { "${it.lines?.size} lines, ${it.syncType}" } ?: "nothing"),
         )
         cacheLock.lock()
         try {

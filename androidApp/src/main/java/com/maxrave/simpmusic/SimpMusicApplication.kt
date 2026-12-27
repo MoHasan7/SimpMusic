@@ -82,6 +82,8 @@ class SimpMusicApplication :
         super.onCreate()
         // First, so the rest of startup reaches the App log too (Settings → Developer option).
         Logger.enableFileLogging(File(filesDir, "logs").path)
+        // SimpMusic Fix: the diagnostics timeline (Settings > SimpMusic Fix > Send diagnostics report).
+        com.maxrave.simpmusic.fix.FixDiagnostics.install(this)
         // SimpMusic Fix: the fork (".dev" id) counts as a dev build whether it is built as debug or as
         // release, so a release-type build behaves exactly like the debug builds before it.
         val fixDevBuild = BuildConfig.DEBUG || BuildConfig.APPLICATION_ID.endsWith(".dev")

@@ -56,6 +56,8 @@ fun FixSettingsGroup(navController: NavController) {
     val fluidLyrics by remember(dataStore) { dataStore.getString(com.maxrave.simpmusic.fix.lyrics.FLUID_LYRICS_KEY).map { it != "FALSE" } }
         .collectAsStateWithLifecycle(true)
     val spotifySignedIn by remember(dataStore) { dataStore.spdc.map { it.isNotEmpty() } }.collectAsStateWithLifecycle(false)
+    val recordingLeft by FixDiagnostics.recordingSecondsLeft.collectAsStateWithLifecycle()
+    val buildingReport by FixDiagnostics.building.collectAsStateWithLifecycle()
 
     SettingGroup(title = "SimpMusic Fix") {
         val spotifyReco = recoSource == com.maxrave.simpmusic.fix.spotify.RECO_SPOTIFY
@@ -174,6 +176,30 @@ fun FixSettingsGroup(navController: NavController) {
                     ),
                 )
             }
+        }
+        if (FixDiagnostics.available) {
+            SettingItem(
+                title = "Send diagnostics report",
+                subtitle =
+                    if (buildingReport) {
+                        "Putting the report together…"
+                    } else {
+                        "One file with the build, phone, screen and camera hole, island state and settings, recent Fix logs, crashes and the island/update/lyrics timeline (no cookies, tokens or account IDs), shared through Android's share sheet: pick Hark. Saved in ${FixDiagnostics.location}"
+                    },
+                onClick = { if (!buildingReport) FixDiagnostics.sendReport() },
+            )
+            SettingItem(
+                title = "Record 60 s",
+                subtitle =
+                    if (recordingLeft > 0) {
+                        "Recording detailed island logs: ${recordingLeft}s left. Reproduce the problem now; tap to stop and send early"
+                    } else {
+                        "Turns on detailed island logging for 60 seconds while you reproduce a bug (like the island flickering), then opens the share sheet with the report"
+                    },
+                onClick = {
+                    if (recordingLeft > 0) FixDiagnostics.stopRecordingAndSend() else FixDiagnostics.startRecording()
+                },
+            )
         }
     }
     if (showCalibration) {
