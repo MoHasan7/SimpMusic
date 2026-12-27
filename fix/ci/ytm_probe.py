@@ -10,8 +10,8 @@ VIDEOS = "EgWKAQIQAWoKEAkQChAFEAMQBA=="
 QUERIES = sys.argv[2:] or ["Amiga Mía Alejandro Sanz", "Aprendiz Alejandro Sanz", "Aprendiz"]
 out = open(sys.argv[1] if len(sys.argv) > 1 else "ytm.tsv", "w")
 
-def search(q, params):
-    body = {"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "en", "gl": "US"}},
+def search(q, params, hl="en", gl="US"):
+    body = {"context": {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": hl, "gl": gl}},
             "query": q, "params": params}
     req = urllib.request.Request("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", json.dumps(body).encode(),
                                  {"Content-Type": "application/json", "Origin": "https://music.youtube.com",
@@ -63,3 +63,21 @@ for q in QUERIES:
             print(f"   {title!r} | raw line: {''.join(x.get('text','') for x in runs)!r} | artists={artists} album={album!r} {mvt} {dur}")
             out.write("\t".join([q, title, "|".join(artists), album, mvt, str(secs(dur)), "1" if name == "videos" else "0"]) + "\n")
 out.close()
+
+# The app sends core's own filter string (URL-encoded padding "%3D%3D" inside the JSON body) and the
+# user's locale (gl from Settings, default VN; hl from the app language). Same query, each variant.
+def rows(d):
+    sl = d.get("contents", {}).get("tabbedSearchResultsRenderer", {}).get("tabs", [{}])[0].get("tabRenderer", {}).get("content", {}).get("sectionListRenderer", {}).get("contents", [])
+    return len(sl), len((sl[-1] if sl else {}).get("musicShelfRenderer", {}).get("contents", [])), [list(x.keys())[0] for x in sl]
+for label, params, hl, gl in [
+    ("core FILTER_SONG (%3D%3D), en/US", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D", "en", "US"),
+    ("core FILTER_SONG (%3D%3D), fa/VN", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D", "fa", "VN"),
+    ("core FILTER_SONG (%3D%3D), fa/IR", "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D", "fa", "IR"),
+    ("songs (==), fa/IR", SONGS, "fa", "IR"),
+    ("quackify songs param, en/US", "EgWKAQIIAWoKEAkQChAFEAMQBA==", "en", "US"),
+]:
+    try:
+        n, r, kinds = rows(search("Amiga Mía Alejandro Sanz", params, hl, gl))
+        print(f"[variant] {label}: {n} sections {kinds}, {r} rows in the last shelf")
+    except Exception as e:
+        print(f"[variant] {label}: FAILED {e}")
