@@ -47,6 +47,19 @@ data class FixRelease(
     val apkUrl: String,
     val apkSize: Long,
     val pageUrl: String,
+    /** A delta patch from exactly the installed APK, when the release has one that fits. */
+    val delta: FixDelta? = null,
+) {
+    /** What the phone actually downloads. */
+    val downloadSize: Long get() = delta?.patchSize ?: apkSize
+}
+
+data class FixDelta(
+    val patchUrl: String,
+    val patchSize: Long,
+    val patchSha256: String,
+    val targetSha256: String,
+    val targetSize: Long,
 )
 
 sealed interface FixDownloadState {
@@ -104,15 +117,22 @@ object FixUpdate {
     fun start(release: FixRelease) {
         val u = updater ?: return
         if (job?.isActive == true) return
-        Logger.i(UPDATE_TAG, "download started: ${release.apkName} (${release.apkSize} bytes) from ${release.apkUrl}")
-        _state.value = FixDownloadState.Downloading(release, 0, release.apkSize)
+        Logger.i(
+            UPDATE_TAG,
+            if (release.delta != null) {
+                "download started: delta ${release.delta.patchUrl} (${release.delta.patchSize} bytes instead of ${release.apkSize})"
+            } else {
+                "download started: full ${release.apkName} (${release.apkSize} bytes) from ${release.apkUrl}"
+            },
+        )
+        _state.value = FixDownloadState.Downloading(release, 0, release.downloadSize)
         job =
             scope.launch {
                 var last = -1L
                 val result =
                     u.downloadAndInstall(release) { bytes, total ->
                         // About every 256 KB is plenty for a progress bar.
-                        if (bytes - last >= 256 * 1024 || bytes == total) {
+                        if (bytes < last || bytes - last >= 256 * 1024 || bytes == total) {
                             last = bytes
                             _state.value = FixDownloadState.Downloading(release, bytes, total)
                         }

@@ -143,8 +143,40 @@ jobs:
               git log --no-merges --format='- %s' -n 15 "$GITHUB_SHA"
             fi
           } > notes.md
-          cat notes.md
-          gh release create "$TAG" "dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk" \
+          NEW="dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk"
+          EXTRA=()
+          # Delta update: only the changes since the previous release's APK (the one a phone that
+          # kept up to date has installed). The app falls back to the full APK when it can't use it.
+          if [ -n "$PREV" ]; then
+            PREV_RUN="${PREV#fix-}"
+            mkdir -p prev
+            if gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --pattern '*-arm64.apk' --dir prev; then
+              OLD=$(ls prev/*.apk | head -1)
+              PATCH="dist/SimpMusic-Fix-${PREV_RUN}-to-${GITHUB_RUN_NUMBER}.patch"
+              MANIFEST="dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-delta.json"
+              if python3 fix/ci/make_delta.py "$OLD" "$NEW" "$PATCH"; then
+                python3 - "$OLD" "$NEW" "$PATCH" "$PREV_RUN" "$GITHUB_RUN_NUMBER" > "$MANIFEST" <<'PY'
+          import hashlib, json, os, sys
+          old, new, patch, base_run, target_run = sys.argv[1:6]
+          sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
+          print(json.dumps({
+              "format": "SMFXDLT1",
+              "base_run": int(base_run), "base_sha256": sha(old), "base_size": os.path.getsize(old),
+              "target_run": int(target_run), "target_sha256": sha(new), "target_size": os.path.getsize(new),
+              "patch": os.path.basename(patch), "patch_sha256": sha(patch), "patch_size": os.path.getsize(patch),
+          }, indent=1))
+          PY
+                cat "$MANIFEST"
+                EXTRA=("$PATCH" "$MANIFEST")
+                echo "Delta $PREV -> $TAG: $(stat -c %s "$PATCH") bytes (full APK $(stat -c %s "$NEW"))"
+              else
+                echo "::warning::could not make a delta from $PREV; full APK only"
+              fi
+            else
+              echo "::warning::could not download $PREV's APK; full APK only"
+            fi
+          fi
+          gh release create "$TAG" "$NEW" "${EXTRA[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "SimpMusic Fix ${GITHUB_RUN_NUMBER}" --notes-file notes.md --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
