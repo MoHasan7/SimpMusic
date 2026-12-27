@@ -7,6 +7,7 @@ package com.maxrave.simpmusic.fix
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -16,6 +17,7 @@ import androidx.navigation.NavController
 import com.maxrave.domain.manager.DataStoreManager
 import com.maxrave.logger.Logger
 import com.maxrave.simpmusic.fix.island.ISLAND_LYRICS_KEY
+import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_BELOW
 import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_CAMERA
 import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_CENTRE
 import com.maxrave.simpmusic.fix.island.ISLAND_POSITION_KEY
@@ -41,10 +43,12 @@ fun FixSettingsGroup(navController: NavController) {
         onPauseOrDispose { }
     }
     val canDraw = remember(resumes, islandOn) { IslandSupport.canDrawOverlays() }
-    val islandCamera by remember(dataStore) { dataStore.getString(ISLAND_POSITION_KEY).map { it == ISLAND_POSITION_CAMERA } }
-        .collectAsStateWithLifecycle(false)
-    val islandLyrics by remember(dataStore) { dataStore.getString(ISLAND_LYRICS_KEY).map { it == "TRUE" } }
-        .collectAsStateWithLifecycle(false)
+    val islandPosition by remember(dataStore) { dataStore.getString(ISLAND_POSITION_KEY) }
+        .collectAsStateWithLifecycle(null)
+    val islandLyrics by remember(dataStore) { dataStore.getString(ISLAND_LYRICS_KEY).map { it != "FALSE" } }
+        .collectAsStateWithLifecycle(true)
+    val accessibilityOn = remember(resumes, islandOn) { IslandSupport.accessibilityHostOn() }
+    var showCalibration by remember { mutableStateOf(false) }
 
     val recoSource by remember(dataStore) {
         dataStore.getString(com.maxrave.simpmusic.fix.spotify.RECO_PREF_KEY).map { it ?: com.maxrave.simpmusic.fix.spotify.RECO_YOUTUBE }
@@ -92,12 +96,12 @@ fun FixSettingsGroup(navController: NavController) {
                 title = "Dynamic Island",
                 subtitle =
                     when {
-                        islandOn && !canDraw -> "Needs \"Display over other apps\". Tap here to allow it"
-                        else -> "A small capsule at the top with the song playing, while SimpMusic is in the background. Tap it for controls, hold it to open the app"
+                        islandOn && !canDraw && !accessibilityOn -> "Needs \"Display over other apps\". Tap here to allow it"
+                        else -> "A black pill at the top with the song and its lyrics while SimpMusic is in the background. Tap for controls, hold to open the app"
                     },
                 badge = { NewBadgeFor(FixNew.ISLAND) },
                 onClick =
-                    if (islandOn && !canDraw) {
+                    if (islandOn && !canDraw && !accessibilityOn) {
                         { IslandSupport.requestOverlayPermission() }
                     } else {
                         null
@@ -116,24 +120,49 @@ fun FixSettingsGroup(navController: NavController) {
             )
             if (islandOn) {
                 SettingItem(
+                    title = "Dynamic Island › Draw above the status bar",
+                    subtitle =
+                        if (accessibilityOn) {
+                            "On: the black pill covers the clock and icons like the iPhone's island"
+                        } else {
+                            "Off: turn on \"SimpMusic Fix island\" in Accessibility (tap) so the pill can cover the status bar; it reads no screen content"
+                        },
+                    onClick = {
+                        Logger.i("Fix/Island", "opening Accessibility settings (host on=$accessibilityOn)")
+                        IslandSupport.openAccessibilitySettings()
+                    },
+                )
+                SettingItem(
                     title = "Dynamic Island › Position",
                     subtitle =
-                        if (islandCamera) {
-                            "Around camera: hugs the punch-hole, song on its right (tap for Centre)"
-                        } else {
-                            "Centre: top middle of the status bar, clear of the clock and icons (tap for Around camera)"
+                        when (islandPosition) {
+                            ISLAND_POSITION_CAMERA -> "Around camera: wraps the punch-hole, lyrics grow to the right (tap for Centre)"
+                            ISLAND_POSITION_CENTRE -> "Centre: top middle (tap for Below status bar)"
+                            ISLAND_POSITION_BELOW -> "Below status bar: floats just under it, centred (tap for Automatic)"
+                            else -> "Automatic: around the camera on punch-hole phones like the OnePlus 8, centre otherwise (tap for Around camera)"
                         },
                     onClick = {
                         scope.launch {
-                            val next = if (islandCamera) ISLAND_POSITION_CENTRE else ISLAND_POSITION_CAMERA
-                            dataStore.putString(ISLAND_POSITION_KEY, next)
-                            Logger.i("Fix/Island", "position set to $next")
+                            val next =
+                                when (islandPosition) {
+                                    ISLAND_POSITION_CAMERA -> ISLAND_POSITION_CENTRE
+                                    ISLAND_POSITION_CENTRE -> ISLAND_POSITION_BELOW
+                                    ISLAND_POSITION_BELOW -> null
+                                    else -> ISLAND_POSITION_CAMERA
+                                }
+                            if (next == null) dataStore.putString(ISLAND_POSITION_KEY, "AUTO") else dataStore.putString(ISLAND_POSITION_KEY, next)
+                            Logger.i("Fix/Island", "position set to ${next ?: "automatic"}")
                         }
                     },
                 )
                 SettingItem(
+                    title = "Dynamic Island › Calibrate",
+                    subtitle = "Line the pill up with your camera hole: a red ring shows where the island thinks it is",
+                    onClick = { showCalibration = true },
+                )
+                SettingItem(
                     title = "Live lyrics in island",
-                    subtitle = "Shows the current synced lyric line in the capsule (it gets wider while a line is shown)",
+                    subtitle = "The current synced line, word by word, in the pill (it widens while a line is sung and shrinks back in instrumentals)",
                     switch = (
                         islandLyrics to { on: Boolean ->
                             scope.launch {
@@ -146,5 +175,8 @@ fun FixSettingsGroup(navController: NavController) {
                 )
             }
         }
+    }
+    if (showCalibration) {
+        IslandCalibrationDialog(dataStore = dataStore, onClose = { showCalibration = false })
     }
 }

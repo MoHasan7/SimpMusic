@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="fix_island_accessibility_label">SimpMusic Fix island</string>
+    <string name="fix_island_accessibility_desc">Lets the Dynamic Island draw above the status bar, around the camera, like the iPhone\'s. It reads no screen content: it only learns which app is in front, to hide the island while SimpMusic is open.</string>
+</resources>

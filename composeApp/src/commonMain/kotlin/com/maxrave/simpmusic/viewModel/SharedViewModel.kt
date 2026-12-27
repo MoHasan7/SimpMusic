@@ -1843,14 +1843,21 @@ class SharedViewModel(
                 .onSuccess { release ->
                     if (release != null && release.runNumber > updater.currentRun) {
                         com.maxrave.logger.Logger.i(tag, "update available: ${release.tag} (${release.apkName}, ${release.apkSize} bytes)")
-                        val size = if (release.apkSize > 0) " · ${com.maxrave.simpmusic.fix.update.formatMb(release.apkSize)}" else ""
+                        val mb: (Long) -> String = { com.maxrave.simpmusic.fix.update.formatMb(it) }
+                        val sizeLine =
+                            when {
+                                release.delta != null ->
+                                    "**Update size: ${mb(release.delta.patchSize)}** (only the changes; the full app is ${mb(release.apkSize)})"
+                                release.apkSize > 0 -> "**Update size: ${mb(release.apkSize)}**"
+                                else -> ""
+                            }
                         showedUpdateDialog = true
                         com.maxrave.simpmusic.fix.update.FixUpdate.offer(release)
                         _updateResponse.value =
                             UpdateData(
-                                tagName = "${release.name}$size",
+                                tagName = release.name,
                                 releaseTime = release.publishedAt,
-                                body = release.body,
+                                body = if (sizeLine.isEmpty()) release.body else "$sizeLine\n\n${release.body}",
                             )
                     } else {
                         com.maxrave.logger.Logger.i(tag, "up to date (latest: ${release?.tag ?: "none"}, this build: fix-${updater.currentRun})")
@@ -1926,7 +1933,7 @@ class SharedViewModel(
             return
         }
 
-        val lyrics =
+        val decoded =
             inputLyrics.copy(
                 lines =
                     inputLyrics.lines?.map { line ->
@@ -1935,6 +1942,36 @@ class SharedViewModel(
                         )
                     },
             )
+        // SimpMusic Fix: word timing tags in any shape (enhanced LRC, inline [mm:ss.xx], TTML spans)
+        // become the one form the word-synced views parse; no view shows a raw tag again.
+        val lyrics =
+            run {
+                val lines = decoded.lines ?: return@run decoded
+                var tagged = 0
+                var timed = 0
+                val fixed =
+                    lines.mapIndexed { i, line ->
+                        val start = line.startTimeMs.toLongOrNull() ?: 0L
+                        val end =
+                            line.endTimeMs.toLongOrNull()?.takeIf { it > start }
+                                ?: lines.getOrNull(i + 1)?.startTimeMs?.toLongOrNull()
+                                ?: (start + 4_000)
+                        val n = com.maxrave.simpmusic.fix.lyrics.normalizeTimedLine(line.words, start, end)
+                        if (n == null) {
+                            line
+                        } else {
+                            tagged++
+                            if (n.startsWith("<")) timed++
+                            line.copy(words = n)
+                        }
+                    }
+                if (tagged == 0) return@run decoded
+                Logger.i("Fix/Lyrics", "cleaned timing tags in $tagged lines ($timed word-timed), was ${decoded.syncType}")
+                decoded.copy(
+                    lines = fixed,
+                    syncType = if (timed > 0 && decoded.syncType != "UNSYNCED") "RICH_SYNCED" else decoded.syncType,
+                )
+            }
 
         if (isTranslatedLyrics && lyricsProvider != LyricsProvider.AI) {
             // Skip sync validation for AI translations — timestamps are copied programmatically

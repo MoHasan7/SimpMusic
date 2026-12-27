@@ -1,16 +1,35 @@
 /*
  * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
  *
- * The in-app Dynamic Island: a small luminous capsule drawn over other apps at the top of the
- * screen while music plays and SimpMusic is in the background. By default it sits at the top
- * centre inside the status bar (clear of the clock and the icons); "Around camera" hugs the
- * punch-hole instead. A tap morphs it into a card with controls.
- * It reads the app's own playback state (MediaPlayerHandler) and needs no service of its own: the
- * playback service already keeps the process alive while music plays.
+ * The in-app Dynamic Island: an opaque black pill at the top of the screen while music plays and
+ * SimpMusic is in the background.
+ *  - Around camera (automatic on phones with a small punch-hole, such as the OnePlus 8): the pill's
+ *    left cap is concentric with the camera hole; the cover, the live lyric line and the equaliser
+ *    grow to the right of it, over the clock, the way the iPhone's island covers what is under it.
+ *  - Centre: top middle. Below status bar: a floating pill just under the status bar.
+ * A tap opens a card with controls below; holding opens the app.
+ *
+ * Two hosts: with the optional accessibility service on (Settings › Dynamic Island), the island is a
+ * TYPE_ACCESSIBILITY_OVERLAY window, drawn above the status bar; otherwise a "Display over other
+ * apps" window, which Android always keeps under the status bar, so then the lyric pill and the card
+ * drop below the status bar instead of fighting its icons.
+ *
+ * Ideas borrowed (code written anew here):
+ *  - ajitpal/dynamic-island-android (MIT, (c) 2026 Ajit Kumar Pal): accessibility-overlay host;
+ *    camera hole from Display.getCutout() sanity-checked against the status-bar height; resting
+ *    island == the hole; a window that does not move sideways while the island animates.
+ *  - DevSaif16/Notchify: the hole from DisplayCutout.getCutoutPath() bounds rather than the bounding
+ *    rect, which OEMs stretch to the top edge; the compact pill grows to the right of the camera with
+ *    the camera in its left cap; calibration offsets and a ring.
+ *  - jooossshhhhh/ocaps (Apache-2.0): a top-attached bounding rect taller than wide is a round hole
+ *    at its bottom (diameter = width); Oplus/ColorOS "ro.oplus.display.screenhole.positon" property
+ *    as a hardware hole rect (OnePlus runs ColorOS underneath).
+ *  - dylanneve1/islet (Apache-2.0): re-measure on every configuration change.
  */
 
 package com.maxrave.simpmusic.fix.island
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Application
 import android.content.Context
@@ -18,6 +37,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.RectF
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Bundle
@@ -53,6 +73,19 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.koin.core.component.KoinComponent
 import org.koin.core.component.inject
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+internal enum class IslandPos { CAMERA, CENTRE, BELOW }
+
+/** Calibration, in dp (offsets, hole size) and percent of fully round (corner). */
+internal data class IslandCal(
+    val dx: Float = 0f,
+    val dy: Float = 0f,
+    val dSize: Float = 0f,
+    val corner: Float = 100f,
+)
 
 object DynamicIsland : KoinComponent {
     private val handler: MediaPlayerHandler by inject()
@@ -65,6 +98,7 @@ object DynamicIsland : KoinComponent {
 
     private val foreground = MutableStateFlow(false)
     private val recheck = MutableStateFlow(0)
+    internal val calibrating = MutableStateFlow(false)
     private var startedActivities = 0
     private var installed = false
     private var observing = false
@@ -77,12 +111,18 @@ object DynamicIsland : KoinComponent {
 
     private data class Want(
         val enabled: Boolean,
-        val aroundCamera: Boolean,
+        val position: String?,
         val lyrics: Boolean,
+        val cal: IslandCal,
+        val accessibility: Boolean,
+        val calibrating: Boolean,
         val foreground: Boolean,
         val playing: Boolean,
         val hasTrack: Boolean,
-    )
+    ) {
+        /** What the window is built from: a change here rebuilds it. */
+        val build get() = listOf(position, lyrics, cal, accessibility, calibrating)
+    }
 
     /** Called once from Application.onCreate, after Koin has started. */
     fun install(application: Application) {
@@ -141,34 +181,45 @@ object DynamicIsland : KoinComponent {
         )
     }
 
+    private fun tenths(v: String?): Float = (v?.toIntOrNull() ?: 0) / 10f
+
     private fun observe() {
         scope.launch {
+            val cal =
+                combine(
+                    dataStore.getString(ISLAND_CAL_X_KEY),
+                    dataStore.getString(ISLAND_CAL_Y_KEY),
+                    dataStore.getString(ISLAND_CAL_SIZE_KEY),
+                    dataStore.getString(ISLAND_CAL_CORNER_KEY),
+                ) { x, y, size, corner ->
+                    IslandCal(tenths(x), tenths(y), tenths(size), (corner?.toFloatOrNull() ?: 100f).coerceIn(20f, 100f))
+                }
             val settings =
                 combine(
                     dataStore.getString(ISLAND_PREF_KEY).map { it == "TRUE" },
-                    dataStore.getString(ISLAND_POSITION_KEY).map { it == ISLAND_POSITION_CAMERA },
-                    dataStore.getString(ISLAND_LYRICS_KEY).map { it == "TRUE" },
-                ) { on, camera, lyrics -> Triple(on, camera, lyrics) }
+                    dataStore.getString(ISLAND_POSITION_KEY),
+                    dataStore.getString(ISLAND_LYRICS_KEY).map { it != "FALSE" },
+                    cal,
+                    IslandAccessibilityService.connected,
+                ) { on, pos, lyrics, c, acc -> Want(on, pos, lyrics, c, acc, false, false, false, false) }
             combine(
                 settings,
+                calibrating,
                 foreground,
                 handler.controlState.map { it.isPlaying },
-                handler.nowPlayingState.map { it.isNotEmpty() },
-                recheck,
-            ) { set, fg, playing, hasTrack, _ -> Want(set.first, set.second, set.third, fg, playing, hasTrack) }
-                .distinctUntilChanged()
+                combine(handler.nowPlayingState.map { it.isNotEmpty() }, recheck) { has, _ -> has },
+            ) { set, cali, fg, playing, hasTrack ->
+                set.copy(calibrating = cali, foreground = fg, playing = playing, hasTrack = hasTrack)
+            }.distinctUntilChanged()
                 .collectLatest { want ->
-                    val show = want.enabled && !want.foreground && want.playing && want.hasTrack
+                    val show = want.calibrating || (want.enabled && !want.foreground && want.playing && want.hasTrack)
                     if (show) {
-                        // A changed position or lyrics setting rebuilds the window.
-                        if (host != null && (shownWith?.aroundCamera != want.aroundCamera || shownWith?.lyrics != want.lyrics)) {
-                            detach(want)
-                        }
+                        if (host != null && shownWith?.build != want.build) detach(want, animate = false)
                         attach(want)
                     } else {
                         // Paused from the island itself: keep it a moment so play can be pressed again.
-                        if (host != null && want.enabled && !want.foreground && want.hasTrack) delay(PAUSE_GRACE_MS)
-                        detach(want)
+                        if (host != null && want.enabled && !want.foreground && want.hasTrack && !want.calibrating) delay(PAUSE_GRACE_MS)
+                        detach(want, animate = true)
                     }
                 }
         }
@@ -177,26 +228,50 @@ object DynamicIsland : KoinComponent {
     private fun attach(want: Want) {
         val context = app ?: return
         if (host != null) return
-        if (!Settings.canDrawOverlays(context)) {
-            Logger.w(ISLAND_TAG, "not shown: \"Display over other apps\" is not granted")
+        val service = IslandAccessibilityService.instance
+        val useService = want.accessibility && service != null
+        if (!useService && !Settings.canDrawOverlays(context)) {
+            Logger.w(ISLAND_TAG, "not shown: neither the island accessibility service nor \"Display over other apps\" is on")
             return
         }
         runCatching {
-            host = IslandHost(context, handler, scope, want.aroundCamera, want.lyrics).also { it.show() }
+            host =
+                IslandHost(
+                    context = if (useService) service!! else context,
+                    windowType =
+                        if (useService) {
+                            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+                        } else {
+                            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                        },
+                    playerHandler = handler,
+                    scope = scope,
+                    positionSetting = want.position,
+                    cal = want.cal,
+                    lyricsOn = want.lyrics,
+                    calibrating = want.calibrating,
+                ).also { it.show() }
             shownWith = want
-            Logger.i(ISLAND_TAG, "shown ($want)")
+            Logger.i(ISLAND_TAG, "shown via ${if (useService) "accessibility overlay (above the status bar)" else "display over other apps (under the status bar)"}, lyrics ${if (want.lyrics) "on" else "off"}${if (want.calibrating) ", calibrating" else ""}")
         }.onFailure {
             host = null
             Logger.e(ISLAND_TAG, "could not show the island: ${it::class.simpleName}: ${it.message}")
         }
     }
 
-    private fun detach(want: Want) {
+    private suspend fun detach(
+        want: Want,
+        animate: Boolean,
+    ) {
         val current = host ?: return
         host = null
+        if (animate) {
+            current.leaving.value = true
+            delay(LEAVE_MS)
+        }
         runCatching { current.dismiss() }
             .onFailure { Logger.e(ISLAND_TAG, "could not remove the island: ${it.message}") }
-        Logger.i(ISLAND_TAG, "hidden ($want)")
+        Logger.i(ISLAND_TAG, "hidden (enabled=${want.enabled}, in app=${want.foreground}, playing=${want.playing})")
     }
 
     internal fun openApp(context: Context) {
@@ -209,100 +284,156 @@ object DynamicIsland : KoinComponent {
     }
 
     private const val PAUSE_GRACE_MS = 6_000L
+    internal const val LEAVE_MS = 260L
 }
 
-/** Where the island goes. All sizes in px unless named Dp. */
+/** The camera hole as a circle, in screen px. */
+internal class IslandHole(
+    val cx: Float,
+    val cy: Float,
+    val r: Float,
+    val source: String,
+)
+
+/** Where everything goes, in screen px. */
 internal class IslandGeometry(
     val screenWidth: Int,
     val screenHeight: Int,
     val density: Float,
     val statusBar: Int,
-    val hole: Rect?,
-    val aroundCamera: Boolean,
+    /** The detected hole with calibration applied, or null. */
+    val hole: IslandHole?,
+    val position: IslandPos,
+    val cal: IslandCal,
+    /** True when drawn above the status bar (accessibility host). */
+    val aboveStatusBar: Boolean,
 ) {
-    private fun dp(v: Float): Int = (v * density).toInt()
+    fun dp(v: Float): Float = v * density
 
-    val screenWidthDp: Float get() = screenWidth / density
-
-    /** Room round the capsule for its glow. */
-    val marginDp: Float = 8f
-    val margin: Int get() = dp(marginDp)
-
-    /** "Around camera" only when there really is a small hole near the top. */
-    val useCamera: Boolean
-        get() = aroundCamera && hole != null && hole.width() < screenWidth / 3 && hole.top < statusBar * 2
-
-    /** The capsule's height: about the status bar's, or the hole plus a thin rim. */
-    val capsuleHeightDp: Float
-        get() =
-            if (useCamera) {
-                (hole!!.height() / density + 6f).coerceIn(20f, 40f)
-            } else {
-                (statusBar / density - 4f).coerceIn(20f, 30f)
-            }
-
-    /** The blank stretch the camera sits in ("Around camera" only), from the capsule's left edge. */
-    val blankDp: Float get() = if (useCamera) hole!!.width() / density + 6f else 0f
-
-    /** Compact width: art + equaliser, or the lyric line when [lyric] is on. */
-    fun compactWidthDp(lyric: Boolean): Float {
-        val h = capsuleHeightDp
-        val content = if (lyric) LYRIC_WIDTH_DP else h + 28f
-        return if (useCamera) {
-            (blankDp + content + 8f).coerceAtMost(screenWidthDp * (if (lyric) 0.55f else 0.30f))
-        } else {
-            (content + 12f).coerceAtMost(screenWidthDp * 0.48f)
+    /** The pill's height. */
+    val pillH: Float =
+        when (position) {
+            IslandPos.CAMERA -> hole!!.r * 2 + dp(RIM_DP) * 2
+            IslandPos.CENTRE -> statusBar + dp(4f)
+            IslandPos.BELOW -> dp(32f)
         }
+
+    val pillTop: Float =
+        when (position) {
+            IslandPos.CAMERA -> max(0f, hole!!.cy - pillH / 2)
+            IslandPos.CENTRE -> 0f
+            IslandPos.BELOW -> statusBar + dp(6f)
+        }
+
+    /** Corner radius for a shape of height [h]. */
+    fun corner(h: Float): Float = h / 2f * (cal.corner / 100f)
+
+    val coverSize: Float get() = pillH * 0.72f
+    val eqWidth: Float get() = dp(18f)
+    val maxLyricWidth: Float get() = screenWidth * 0.60f
+
+    /** Room for the hole in the pill's left cap (Around camera). */
+    private val capW: Float get() = if (position == IslandPos.CAMERA) pillH else 0f
+
+    /** Fixed parts of the compact pill (everything but the lyric text). */
+    val fixedW: Float get() = capW + (if (position == IslandPos.CAMERA) dp(2f) else dp(6f)) + coverSize + dp(8f) + eqWidth + dp(10f)
+
+    private fun pillAt(
+        w: Float,
+        h: Float = pillH,
+        top: Float = pillTop,
+    ): RectF =
+        if (position == IslandPos.CAMERA) {
+            val left = hole!!.cx - pillH / 2
+            RectF(left, top, left + w, top + h)
+        } else {
+            val left = (screenWidth - w) / 2
+            RectF(left, top, left + w, top + h)
+        }
+
+    /** Just around the hole (Around camera), a small capsule otherwise. */
+    fun resting(): RectF = if (position == IslandPos.CAMERA) pillAt(pillH + dp(22f)) else pillAt(max(dp(110f), fixedW))
+
+    /** Cover + equaliser, plus [textW] of lyric when one shows. */
+    fun compact(textW: Float): RectF {
+        val w = min(if (textW > 0) fixedW + textW + dp(8f) else fixedW, max(maxLyricWidth, fixedW))
+        // Under the status bar ("Display over other apps"), a lyric pill drops below it.
+        if (textW > 0 && !aboveStatusBar && position != IslandPos.BELOW) {
+            val h = dp(32f)
+            val top = statusBar + dp(6f)
+            return if (position == IslandPos.CAMERA) {
+                val left = max(dp(8f), hole!!.cx - pillH / 2)
+                RectF(left, top, left + w, top + h)
+            } else {
+                val left = (screenWidth - w) / 2
+                RectF(left, top, left + w, top + h)
+            }
+        }
+        return pillAt(w)
     }
 
-    val expandedWidthDp: Float get() = minOf(screenWidthDp - 16f, 400f)
-    val expandedHeightDp: Float get() = 176f
-
-    /** The window (capsule + glow margin) for [expanded] 0..1, as x, y, width, height. */
-    fun window(
-        expanded: Float,
-        lyric: Boolean,
-    ): IntArray {
-        val ch = dp(capsuleHeightDp)
-        val cw = dp(compactWidthDp(lyric))
-        val cx: Int
-        val cy: Int
-        if (useCamera) {
-            cx = (hole!!.left - dp(3f)).coerceAtLeast(0)
-            cy = hole.top - dp(3f)
-        } else {
-            cx = (screenWidth - cw) / 2
-            cy = ((statusBar - ch) / 2).coerceAtLeast(dp(2f))
-        }
-        val ew = dp(expandedWidthDp)
-        val eh = dp(expandedHeightDp)
-        val ex = (screenWidth - ew) / 2
-        val ey = cy
-        val t = expanded.coerceIn(0f, 1.05f)
-        fun lerp(a: Int, b: Int) = (a + (b - a) * t).toInt()
-        return intArrayOf(
-            lerp(cx, ex) - margin,
-            lerp(cy, ey) - margin,
-            lerp(cw, ew) + margin * 2,
-            lerp(ch, eh) + margin * 2,
-        )
+    fun expanded(): RectF {
+        val w = min(screenWidth - dp(16f), dp(400f))
+        val left = (screenWidth - w) / 2
+        val top = if (aboveStatusBar) max(dp(4f), pillTop) else statusBar + dp(6f)
+        return RectF(left, top, left + w, top + dp(176f))
     }
 
     companion object {
-        const val LYRIC_WIDTH_DP = 188f
+        const val RIM_DP = 4f
 
         fun measure(
             context: Context,
-            aroundCamera: Boolean,
+            positionSetting: String?,
+            cal: IslandCal,
+            aboveStatusBar: Boolean,
         ): IslandGeometry {
             val metrics = context.resources.displayMetrics
+            val density = metrics.density
             val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             val bounds =
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    wm.currentWindowMetrics.bounds
+                    wm.maximumWindowMetrics.bounds
                 } else {
                     Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
                 }
+            val sw = bounds.width()
+            val statusBar = statusBarHeight(context, wm, density)
+            val raw = detectHole(context, sw, statusBar, density)
+            val hole =
+                raw?.let {
+                    IslandHole(
+                        cx = it.cx + cal.dx * density,
+                        cy = it.cy + cal.dy * density,
+                        r = (it.r + cal.dSize * density / 2f).coerceAtLeast(3f * density),
+                        source = it.source,
+                    )
+                }
+            // Automatic: around the camera on a phone with a small off-centre hole (OnePlus 8).
+            val auto = if (hole != null && abs(hole.cx - sw / 2f) > sw * 0.15f) IslandPos.CAMERA else IslandPos.CENTRE
+            val position =
+                when (positionSetting) {
+                    ISLAND_POSITION_CAMERA -> if (hole != null) IslandPos.CAMERA else IslandPos.CENTRE
+                    ISLAND_POSITION_CENTRE -> IslandPos.CENTRE
+                    ISLAND_POSITION_BELOW -> IslandPos.BELOW
+                    else -> auto
+                }
+            val g = IslandGeometry(sw, bounds.height(), density, statusBar, hole, position, cal, aboveStatusBar)
+            Logger.i(
+                ISLAND_TAG,
+                "geometry: screen ${sw}x${bounds.height()}px, density $density, status bar ${statusBar}px, " +
+                    "hole ${raw?.let { "(${it.cx.toInt()},${it.cy.toInt()}) r=${it.r.toInt()} from ${it.source}" } ?: "none"}, " +
+                    "calibration $cal, position $position (setting ${positionSetting ?: "auto"}), pill h=${g.pillH.toInt()}px top=${g.pillTop.toInt()}px, " +
+                    "host ${if (aboveStatusBar) "accessibility" else "overlay"}",
+            )
+            return g
+        }
+
+        fun statusBarHeight(
+            context: Context,
+            wm: WindowManager,
+            density: Float,
+        ): Int {
             var statusBar = 0
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 statusBar =
@@ -316,38 +447,94 @@ internal class IslandGeometry(
                 val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
                 if (id > 0) statusBar = context.resources.getDimensionPixelSize(id)
             }
-            if (statusBar <= 0) statusBar = (24 * metrics.density).toInt()
-            var hole: Rect? = null
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                hole =
-                    runCatching {
-                        (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager)
-                            .getDisplay(Display.DEFAULT_DISPLAY)
-                            ?.cutout
-                            ?.boundingRects
-                            ?.firstOrNull { it.top < it.bottom && it.top < 200 }
-                    }.getOrNull()
-            }
-            if (hole == null) hole = DynamicIsland.activityCutout
-            val g = IslandGeometry(bounds.width(), bounds.height(), metrics.density, statusBar, hole?.let { Rect(it) }, aroundCamera)
-            Logger.i(
-                ISLAND_TAG,
-                "geometry: screen ${bounds.width()}x${bounds.height()}px, density ${metrics.density}, status bar ${statusBar}px, " +
-                    "cutout ${hole?.toShortString() ?: "none"}, position ${if (g.useCamera) "around camera" else "centre"}" +
-                    (if (aroundCamera && !g.useCamera) " (no usable hole, centre used)" else ""),
-            )
-            return g
+            if (statusBar !in (16 * density).toInt()..(64 * density).toInt()) statusBar = (28 * density).toInt()
+            return statusBar
         }
+
+        /**
+         * The camera hole: the cutout path's bounds first (OEMs stretch the bounding rect to the top
+         * edge), then OnePlus/OPPO's hardware hole property, then the bounding rect read as a round
+         * hole at its bottom when it hangs from the top edge. Anything bigger than a hole is ignored.
+         */
+        fun detectHole(
+            context: Context,
+            screenWidth: Int,
+            statusBar: Int,
+            density: Float,
+        ): IslandHole? {
+            val display =
+                runCatching {
+                    (context.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
+                }.getOrNull()
+            fun plausible(r: RectF) = !r.isEmpty && r.top < statusBar * 2 && r.width() < screenWidth / 4f && r.height() < statusBar * 2.5f
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    val path = display?.cutout?.cutoutPath
+                    if (path != null && !path.isEmpty) {
+                        val b = RectF()
+                        @Suppress("DEPRECATION")
+                        path.computeBounds(b, true)
+                        // A path can hold several shapes; only a small top one is a punch-hole.
+                        if (plausible(b) && b.height() <= b.width() * 1.4f) {
+                            return IslandHole(b.centerX(), b.centerY(), min(b.width(), b.height()) / 2f, "cutout path")
+                        }
+                    }
+                }
+            }
+            oplusHole()?.let { r ->
+                if (plausible(r)) return IslandHole(r.centerX(), r.centerY(), min(r.width(), r.height()) / 2f, "oplus screenhole property")
+            }
+            val rect =
+                (
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        runCatching { display?.cutout?.boundingRects?.firstOrNull { it.top < statusBar * 2 && it.top < it.bottom } }.getOrNull()
+                    } else {
+                        null
+                    }
+                ) ?: DynamicIsland.activityCutout
+            if (rect != null) {
+                val r = RectF(rect)
+                if (plausible(r)) {
+                    return if (r.top <= 1f && r.height() > r.width() * 1.2f) {
+                        val rad = r.width() / 2f
+                        IslandHole(r.centerX(), r.bottom - rad, rad, "bounding rect (top-attached)")
+                    } else {
+                        IslandHole(r.centerX(), r.centerY(), min(r.width(), r.height()) / 2f, "bounding rect")
+                    }
+                }
+            }
+            return null
+        }
+
+        /** OnePlus/OPPO (ColorOS) report the hole as "left,top:right,bottom" in a system property. */
+        @SuppressLint("PrivateApi")
+        private fun oplusHole(): RectF? =
+            runCatching {
+                val sp = Class.forName("android.os.SystemProperties")
+                val get = sp.getMethod("get", String::class.java, String::class.java)
+                val raw =
+                    listOf("ro.oplus.display.screenhole.positon", "ro.oppo.screenhole.positon")
+                        .firstNotNullOfOrNull { (get.invoke(null, it, "") as? String)?.trim()?.takeIf { v -> v.isNotEmpty() } }
+                        ?: return@runCatching null
+                val parts = raw.split(':')
+                if (parts.size < 2) return@runCatching null
+                val n = (parts[0].split(',') + parts[1].split(',')).mapNotNull { it.trim().toFloatOrNull() }
+                if (n.size != 4 || n[2] <= n[0] || n[3] <= n[1]) null else RectF(n[0], n[1], n[2], n[3])
+            }.getOrNull()
     }
 }
 
 /** One overlay window holding the island's Compose content, with the owners Compose needs. */
 internal class IslandHost(
     private val context: Context,
+    private val windowType: Int,
     private val playerHandler: MediaPlayerHandler,
     private val scope: CoroutineScope,
-    private val aroundCamera: Boolean,
+    private val positionSetting: String?,
+    private val cal: IslandCal,
     private val lyricsOn: Boolean,
+    private val calibrating: Boolean,
 ) : LifecycleOwner,
     SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -355,22 +542,26 @@ internal class IslandHost(
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val savedStateRegistry: SavedStateRegistry get() = savedStateController.savedStateRegistry
 
+    private val aboveStatusBar = windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val geometry = mutableStateOf(IslandGeometry.measure(context, aroundCamera))
+    private val geometry = mutableStateOf(IslandGeometry.measure(context, positionSetting, cal, aboveStatusBar))
     private val expanded = mutableStateOf(false)
+    val leaving = mutableStateOf(false)
+
+    /** The window's rect in screen px; the content draws the island inside it at an offset. */
+    private val windowRect = mutableStateOf(Rect())
 
     /** Hidden while the status bar is hidden (fullscreen video, games) or in landscape. */
     private val hidden = mutableStateOf(false)
     private var statusBarVisible = true
     private var root: FrameLayout? = null
-    private var lastWindow = IntArray(4)
 
     private val params =
         WindowManager
             .LayoutParams(
                 1,
                 1,
-                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                windowType,
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
@@ -387,24 +578,32 @@ internal class IslandHost(
                 title = "SimpMusic Fix island"
             }
 
-    /** Moves and sizes the window to the capsule's current shape (called each animation frame). */
-    fun place(
-        expandedFraction: Float,
-        lyric: Boolean,
-    ) {
-        val w = geometry.value.window(expandedFraction, lyric)
-        if (w.contentEquals(lastWindow)) return
-        lastWindow = w
-        params.x = w[0]
-        params.y = w[1]
-        params.width = w[2]
-        params.height = w[3]
+    /**
+     * Makes the window cover [rect] (screen px) plus a small margin. Called when the island's target
+     * shape changes (covering both the old and the new shape) and when it settles, never per frame,
+     * so Android does not re-lay the window out while the island animates.
+     */
+    fun cover(rect: RectF) {
+        val m = (6 * geometry.value.density).toInt()
+        val r =
+            Rect(
+                (rect.left.toInt() - m).coerceAtLeast(0),
+                (rect.top.toInt() - m).coerceAtLeast(0),
+                rect.right.toInt() + m,
+                rect.bottom.toInt() + m,
+            )
+        if (r == windowRect.value) return
+        windowRect.value = r
+        params.x = r.left
+        params.y = r.top
+        params.width = r.width().coerceAtLeast(1)
+        params.height = r.height().coerceAtLeast(1)
         root?.let { runCatching { windowManager.updateViewLayout(it, params) } }
     }
 
     private fun updateHidden() {
         val landscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-        val hide = landscape || !statusBarVisible
+        val hide = !calibrating && (landscape || !statusBarVisible)
         if (hide != hidden.value) {
             hidden.value = hide
             Logger.i(ISLAND_TAG, if (hide) "hidden: ${if (landscape) "landscape" else "status bar hidden"}" else "visible again")
@@ -428,12 +627,15 @@ internal class IslandHost(
                     IslandContent(
                         handler = playerHandler,
                         geometry = geometry.value,
+                        window = windowRect.value,
                         expanded = expanded.value,
                         hidden = hidden.value,
+                        leaving = leaving.value,
                         lyricsOn = lyricsOn,
+                        calibrating = calibrating,
                         scope = scope,
-                        place = ::place,
-                        onTap = { expanded.value = !expanded.value },
+                        cover = ::cover,
+                        onTap = { if (!calibrating) expanded.value = !expanded.value },
                         onCollapse = { expanded.value = false },
                         onLongPress = {
                             expanded.value = false
@@ -454,7 +656,7 @@ internal class IslandHost(
 
                 override fun onConfigurationChanged(newConfig: Configuration?) {
                     super.onConfigurationChanged(newConfig)
-                    geometry.value = IslandGeometry.measure(context, aroundCamera)
+                    geometry.value = IslandGeometry.measure(context, positionSetting, cal, aboveStatusBar)
                     updateHidden()
                 }
             }
@@ -472,12 +674,15 @@ internal class IslandHost(
         frame.setViewTreeSavedStateRegistryOwner(this)
         frame.addView(compose)
         root = frame
-        val w = geometry.value.window(0f, false)
-        lastWindow = w
-        params.x = w[0]
-        params.y = w[1]
-        params.width = w[2]
-        params.height = w[3]
+        // Starts at the resting shape; the content covers whatever it grows into.
+        val start = geometry.value.resting()
+        val m = (6 * geometry.value.density).toInt()
+        val r = Rect((start.left.toInt() - m).coerceAtLeast(0), (start.top.toInt() - m).coerceAtLeast(0), start.right.toInt() + m, start.bottom.toInt() + m)
+        windowRect.value = r
+        params.x = r.left
+        params.y = r.top
+        params.width = r.width()
+        params.height = r.height()
         windowManager.addView(frame, params)
         updateHidden()
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_START)

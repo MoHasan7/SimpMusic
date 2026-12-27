@@ -112,7 +112,8 @@ private fun buildLines(data: NowPlayingScreenData.LyricsData): List<FluidLine> {
             } else {
                 null
             }
-        val text = if (rich) line.words.replace(TIMESTAMP, "").replace(Regex("\\s+"), " ").trim() else line.words.trim()
+        // Never a raw tag on screen, whatever form the source used.
+        val text = parseTimedLine(line.words, start, end).text
         val translation =
             (translated.firstOrNull { it.startTimeMs == line.startTimeMs } ?: translated.getOrNull(i))
                 ?.words

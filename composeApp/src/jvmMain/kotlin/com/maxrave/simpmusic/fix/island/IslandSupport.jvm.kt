@@ -10,4 +10,12 @@ actual object IslandSupport {
     actual fun canDrawOverlays(): Boolean = false
 
     actual fun requestOverlayPermission() {}
+
+    actual fun accessibilityHostOn(): Boolean = false
+
+    actual fun openAccessibilitySettings() {}
+
+    actual fun setCalibrating(on: Boolean) {}
+
+    actual fun describeHole(): String = ""
 }
