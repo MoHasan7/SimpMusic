@@ -4,6 +4,7 @@
  * On the Now Playing screen of a live stream: "Now in stream: <song> — <artist>" with a
  * Studio/Live badge, its current lyric line (synced to the stream with Shazam's offset), an
  * Identify song button, and the songs identified in this stream so far (tap one to search for it).
+ * Each song has a heart, Add to playlist (and Play in the history) for the original track.
  * The stream stays the item that plays.
  */
 
@@ -208,6 +209,13 @@ fun StreamNowCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    // Like / add the ORIGINAL track (matched on YouTube Music), not the stream.
+                    RecognizedSaveButtons(
+                        query = track.toQuery(),
+                        tint = Color.White.copy(alpha = 0.85f),
+                        eager = true,
+                        onSearch = onSearch,
+                    )
                 }
                 val line = StreamRecognition.lineAt(track, pos)
                 when {
@@ -282,7 +290,7 @@ fun StreamNowCard(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(8.dp))
                             .clickable { onSearch("${h.title} ${h.artist}".trim()) }
-                            .padding(vertical = 5.dp),
+                            .padding(vertical = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(clockOf(h.atMs), color = Color.White.copy(alpha = 0.5f), fontSize = 12.sp, modifier = Modifier.width(44.dp))
@@ -298,6 +306,14 @@ fun StreamNowCard(
                             Spacer(Modifier.width(6.dp))
                             Badge(FixText.liveVersion, BADGE_LIVE)
                         }
+                        RecognizedSaveButtons(
+                            query = h.toQuery(),
+                            tint = Color.White.copy(alpha = 0.75f),
+                            showPlay = true,
+                            iconSize = 17.dp,
+                            buttonSize = 30.dp,
+                            onSearch = onSearch,
+                        )
                     }
                 }
             }

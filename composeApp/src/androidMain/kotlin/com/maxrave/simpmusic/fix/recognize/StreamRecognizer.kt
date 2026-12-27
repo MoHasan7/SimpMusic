@@ -169,6 +169,7 @@ internal object StreamRecognizer : KoinComponent {
             }
         }
         load()
+        RecognizedSave.init()
         application.registerActivityLifecycleCallbacks(
             object : Application.ActivityLifecycleCallbacks {
                 override fun onActivityStarted(activity: Activity) {
@@ -620,7 +621,7 @@ internal object StreamRecognizer : KoinComponent {
         StreamRecognition.update(s.videoId, s.title) {
             it.copy(
                 current = track,
-                history = (listOf(StreamHistoryEntry(nowWall, a.title, a.artist, a.coverArt, live)) + it.history).take(200),
+                history = (listOf(StreamHistoryEntry(nowWall, a.title, a.artist, a.coverArt, live, a.key)) + it.history).take(200),
                 status = StreamStatus.IDLE,
                 message = null,
             )
@@ -628,6 +629,8 @@ internal object StreamRecognizer : KoinComponent {
         Logger.i(TAG, "now in ${s.videoId}: \"${a.title}\" - ${a.artist} (${if (live) "live" else "studio"} version, $why)")
         StreamTranscriber.stop("new song identified")
         save()
+        // Also in the Search sheet's "Recognized songs", tagged with this stream.
+        RecognizedSave.addFromStream(a.title, a.artist, a.coverArt, s.title.ifBlank { StreamRecognition.state(s.videoId)?.streamTitle.orEmpty() }, nowWall)
         s.lyricsJob?.cancel()
         s.lyricsJob = scope.launch { loadLyrics(s, track, a) }
     }
@@ -804,6 +807,7 @@ internal object StreamRecognizer : KoinComponent {
                 map.mapValues { (id, v) -> StreamState(id, v.title, history = v.history, ended = v.ended, listenedMs = v.listenedMs) },
             )
             Logger.i(TAG, "loaded ${map.size} streams' history")
+            RecognizedSave.backfillOnce(StreamRecognition.states.value.values.toList())
         }.onFailure { Logger.w(TAG, "stream history not loaded: ${it::class.simpleName}") }
     }
 
@@ -841,6 +845,9 @@ internal object StreamRecognizer : KoinComponent {
             }
             append("; transcriber: ${StreamTranscriber.describe()}")
             append("; streams kept: ${StreamRecognition.states.value.size}")
+            val matches = RecognizedSave.cache.value
+            append("; YouTube Music matches kept: ${matches.size} (${matches.values.count { it.needsConfirm }} weak), stream tags ${RecognizedSave.tags.value.size}")
+            st?.current?.let { c -> RecognizedSave.cached(c.toQuery())?.let { m -> append("; current song matched to ${m.videoId} \"${m.track.title}\" score ${(m.score * 100).toInt()}${if (m.needsConfirm) " weak" else ""}") } }
         }
     }
 }

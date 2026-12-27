@@ -94,4 +94,33 @@ object FixText {
     val failed get() = t("Couldn't identify the song", "شناسایی آهنگ ممکن نشد")
     val inStream get() = t("in stream", "در پخش")
     val tapToSearch get() = t("Tap a song to search for it", "برای جستجو روی آهنگ بزنید")
+
+    // Saving recognized songs (the original track on YouTube Music, never the stream)
+    val likeSong get() = t("Like song", "پسندیدن آهنگ")
+    val unlikeSong get() = t("Remove from Liked songs", "حذف از آهنگ‌های پسندیده")
+    val likeCurrentSong get() = t("Like current song", "پسندیدن آهنگ فعلی")
+    val unlikeCurrentSong get() = t("Unlike current song", "برداشتن پسند آهنگ فعلی")
+    val addToPlaylist get() = t("Add to playlist", "افزودن به پلی‌لیست")
+    val playSong get() = t("Play song", "پخش آهنگ")
+    fun addedToLiked(title: String) = t("Added to Liked songs: $title", "به آهنگ‌های پسندیده اضافه شد: $title")
+    fun removedFromLiked(title: String) = t("Removed from Liked songs: $title", "از آهنگ‌های پسندیده حذف شد: $title")
+    val noYtMatch get() = t("Couldn't find this song on YouTube Music", "این آهنگ در YouTube Music پیدا نشد")
+    val saveFailed get() = t("Couldn't save the song", "ذخیره آهنگ ممکن نشد")
+    val alreadyInPlaylist get() = t("Already in this playlist", "از قبل در این پلی‌لیست هست")
+    val confirmTitle get() = t("Is this the right song?", "آهنگ درست همین است؟")
+    fun confirmBody(
+        title: String,
+        artist: String,
+    ) = t(
+        "Shazam heard \"$title\" by $artist. The closest track on YouTube Music is:",
+        "Shazam آهنگ «$title» از $artist را شناخت. نزدیک‌ترین آهنگ در YouTube Music این است:",
+    )
+    val useThisSong get() = t("Use this song", "همین آهنگ")
+    val searchInstead get() = t("Search instead", "جستجو کن")
+    val cancel get() = t("Cancel", "لغو")
+    val tapAgainToLike get() = t("Tap again to like this match", "برای پسندیدن همین، دوباره بزنید")
+    val matching get() = t("Finding the song…", "در حال پیدا کردن آهنگ…")
+    fun likedShort(title: String) = t("Liked: $title", "پسندیده شد: $title")
+    fun unlikedShort(title: String) = t("Unliked: $title", "پسند برداشته شد: $title")
+    fun fromStream(name: String) = t("in $name", "در $name")
 }

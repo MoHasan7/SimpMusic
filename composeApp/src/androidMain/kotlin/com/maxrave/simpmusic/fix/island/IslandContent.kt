@@ -61,6 +61,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +95,7 @@ import com.maxrave.domain.mediaservice.handler.MediaPlayerHandler
 import com.maxrave.domain.mediaservice.handler.PlayerEvent
 import com.maxrave.domain.utils.toListName
 import com.maxrave.logger.Logger
+import com.maxrave.simpmusic.fix.recognize.toQuery
 import com.maxrave.simpmusic.fix.lyrics.TimedWord
 import com.maxrave.simpmusic.fix.lyrics.parseTimedLine
 import com.maxrave.simpmusic.ui.component.rememberNowPlayingGlowTint
@@ -648,6 +651,7 @@ internal fun IslandContent(
                         onOpenApp = onOpenApp,
                         onOpenSettings = onOpenSettings,
                         onHide = onHide,
+                        streamSong = streamTrack?.toQuery(),
                         onIdentify =
                             if (isLiveNow && videoId != null) {
                                 {
@@ -970,6 +974,8 @@ private fun ExpandedCard(
     onHide: () -> Unit = {},
     /** On a live stream: identify the song playing in it (from the last seconds of its audio). */
     onIdentify: (() -> Unit)? = null,
+    /** On a live stream with an identified song: "Like current song" likes its original track, not the stream. */
+    streamSong: com.maxrave.simpmusic.fix.recognize.RecognizedQuery? = null,
 ) {
     // The ••• menu, drawn inside the card (no popup window: the island is an overlay window).
     var menuOpen by remember { mutableStateOf(false) }
@@ -1119,6 +1125,9 @@ private fun ExpandedCard(
                         onIdentify()
                     }
                 }
+                if (streamSong != null) {
+                    StreamSongLikeItem(streamSong, onDone = { menuOpen = false })
+                }
                 CardMenuItem(SimpIcons.Close, "Hide island") {
                     menuOpen = false
                     onHide()
@@ -1131,6 +1140,92 @@ private fun ExpandedCard(
                     menuOpen = false
                     onOpenSettings()
                 }
+            }
+        }
+    }
+}
+
+/**
+ * "Like current song" for the song identified in a live: matched to its original track on YouTube
+ * Music and liked in Liked songs (never the stream). A weak match is shown in the row first (cover +
+ * title) and liked on a second tap. The island is an overlay, so no dialog: everything stays in the menu.
+ */
+@Composable
+private fun StreamSongLikeItem(
+    query: com.maxrave.simpmusic.fix.recognize.RecognizedQuery,
+    onDone: () -> Unit,
+) {
+    val save = com.maxrave.simpmusic.fix.recognize.RecognizedSave
+    val text = com.maxrave.simpmusic.fix.recognize.FixText
+    val scope = rememberCoroutineScope()
+    // The menu rows read their tap handler once; keep it on the song identified now.
+    val current by rememberUpdatedState(query)
+    val cache by save.cache.collectAsState()
+    val match = save.cachedIn(cache, query)
+    LaunchedEffect(query.nameKey, query.shazamKey) { if (save.cached(query) == null) save.resolve(query) }
+    val liked by remember(match?.videoId) {
+        match?.let { save.likedFlow(it.videoId) } ?: kotlinx.coroutines.flow.flowOf(false)
+    }.collectAsState(false)
+    var pending by remember(query.nameKey) { mutableStateOf<com.maxrave.simpmusic.fix.recognize.SavedMatch?>(null) }
+    var note by remember(query.nameKey) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+
+    fun likeIt(m: com.maxrave.simpmusic.fix.recognize.SavedMatch) {
+        scope.launch {
+            val now = !save.isLiked(m.videoId)
+            Logger.i(ISLAND_TAG, "${if (now) "like" else "unlike"} current stream song from the island -> ${m.videoId}")
+            note = if (save.setLiked(m, now)) (if (now) text.likedShort(m.track.title) else text.unlikedShort(m.track.title)) else text.saveFailed
+            delay(1_400)
+            note = null
+            onDone()
+        }
+    }
+
+    val p = pending
+    if (p != null) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .pointerInput(p.videoId) {
+                    detectTapGestures(onTap = {
+                        save.confirm(current, p)
+                        pending = null
+                        likeIt(p)
+                    })
+                }.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            AsyncImage(
+                model = p.cover,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)),
+            )
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(p.track.title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(text.tapAgainToLike, color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        return
+    }
+    CardMenuItem(
+        if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+        note ?: if (busy) text.matching else if (liked) text.unlikeCurrentSong else text.likeCurrentSong,
+    ) {
+        if (busy || note != null) return@CardMenuItem
+        scope.launch {
+            busy = true
+            val m = save.resolve(current)
+            busy = false
+            when {
+                m == null -> {
+                    note = text.noYtMatch
+                    delay(1_600)
+                    note = null
+                }
+                m.needsConfirm -> pending = m
+                else -> likeIt(m)
             }
         }
     }

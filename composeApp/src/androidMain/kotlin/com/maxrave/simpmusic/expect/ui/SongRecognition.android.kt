@@ -271,6 +271,7 @@ actual fun SongRecognitionSheet(
                         onFind = { query -> close { onFind(query) } },
                         onRemove = historyViewModel::remove,
                         modifier = Modifier.weight(1f),
+                        onPlayed = { close() },
                     )
                     return@Card
                 }
@@ -349,6 +350,17 @@ actual fun SongRecognitionSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
+                            // SimpMusic Fix: like / add to playlist / play the original track (matched on YouTube Music).
+                            com.maxrave.simpmusic.fix.recognize.RecognizedSaveButtons(
+                                query = com.maxrave.simpmusic.fix.recognize.RecognizedQuery(state.title, state.artist, state.coverArt),
+                                tint = colors.content,
+                                eager = true,
+                                showPlay = true,
+                                iconSize = 24.dp,
+                                buttonSize = 48.dp,
+                                onSearch = { query -> close { onFind(query) } },
+                                onPlayed = { close() },
+                            )
                             Column(
                                 modifier = Modifier.padding(top = 6.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,

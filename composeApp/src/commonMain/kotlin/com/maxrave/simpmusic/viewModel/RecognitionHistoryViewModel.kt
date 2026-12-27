@@ -28,7 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.time.Clock
 
-/** The songs recognized through the microphone, for the recognition sheet's history page. */
+/** The songs recognized through the microphone (and, in SimpMusic Fix, on their own in lives), for the recognition sheet's history page. */
 class RecognitionHistoryViewModel(
     private val recognitionHistoryRepository: RecognitionHistoryRepository,
 ) : BaseViewModel() {
@@ -51,9 +51,11 @@ class RecognitionHistoryViewModel(
 
     fun remove(song: RecognizedSong) {
         viewModelScope.launch { recognitionHistoryRepository.remove(song) }
+        com.maxrave.simpmusic.fix.recognize.RecognizedSave.removeTag(song.title, song.artist)
     }
 
     fun clear() {
         viewModelScope.launch { recognitionHistoryRepository.clear() }
+        com.maxrave.simpmusic.fix.recognize.RecognizedSave.clearTags()
     }
 }

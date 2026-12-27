@@ -37,6 +37,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -68,7 +71,12 @@ fun RecognitionHistoryList(
     onFind: (String) -> Unit,
     onRemove: (RecognizedSong) -> Unit,
     modifier: Modifier = Modifier,
+    // SimpMusic Fix: after Play on a row (the sheet closes).
+    onPlayed: () -> Unit = {},
 ) {
+    // SimpMusic Fix: songs identified on their own in lives are here too, tagged with the stream.
+    val streamTags by com.maxrave.simpmusic.fix.recognize.RecognizedSave.tags.collectAsState()
+    LaunchedEffect(Unit) { com.maxrave.simpmusic.fix.recognize.RecognizedSave.init() }
     if (songs.isEmpty()) {
         Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text(
@@ -107,7 +115,26 @@ fun RecognitionHistoryList(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val stream = streamTags[com.maxrave.simpmusic.fix.recognize.RecognizedSave.tagKey(song.title, song.artist)]
+                    if (!stream.isNullOrBlank()) {
+                        Text(
+                            text = "● " + com.maxrave.simpmusic.fix.recognize.FixText.fromStream(stream),
+                            style = typo().bodySmall,
+                            color = androidx.compose.ui.graphics.Color(0xFFE5484D).copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
+                com.maxrave.simpmusic.fix.recognize.RecognizedSaveButtons(
+                    query = com.maxrave.simpmusic.fix.recognize.RecognizedQuery(song.title, song.artist, song.coverArt),
+                    tint = colors.subtitle,
+                    showPlay = true,
+                    iconSize = 19.dp,
+                    buttonSize = 34.dp,
+                    onSearch = onFind,
+                    onPlayed = onPlayed,
+                )
                 IconButton(onClick = { onRemove(song) }) {
                     Icon(imageVector = SimpIcons.Close, contentDescription = null, tint = colors.subtitle, modifier = Modifier.size(20.dp))
                 }

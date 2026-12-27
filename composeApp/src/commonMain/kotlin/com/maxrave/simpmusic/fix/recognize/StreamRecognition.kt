@@ -56,7 +56,14 @@ data class StreamHistoryEntry(
     val artist: String,
     val cover: String? = null,
     val live: Boolean = false,
+    /** Shazam's track key (from fix-30; older entries have none). */
+    val key: String? = null,
 )
+
+/** What saving this song (like / add to playlist / play) matches on YouTube Music. */
+fun StreamTrack.toQuery() = RecognizedQuery(title, artist, cover, live, durationMs, key)
+
+fun StreamHistoryEntry.toQuery() = RecognizedQuery(title, artist, cover, live, null, key)
 
 @Serializable
 data class LiveEnded(
