@@ -50,6 +50,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.widget.Toast
 import android.widget.FrameLayout
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
@@ -129,6 +130,16 @@ object DynamicIsland : KoinComponent {
     private val recheck = MutableStateFlow(0)
     internal val calibrating = MutableStateFlow(false)
 
+    /**
+     * Hidden by the user (dropped on the close target, flicked up, or "Hide island" in the card's
+     * menu). It stays hidden until SimpMusic is opened, or playback starts again after being paused
+     * or stopped for a moment ([RESUME_AFTER_PAUSE_MS], so a track change's short buffering does
+     * not count).
+     */
+    internal val userHidden = MutableStateFlow(false)
+    private var pausedSince = 0L
+    private var hideToastShown = false
+
     /** Set when the media notification was swiped away while paused; cleared when music plays again. */
     private val notificationGone = MutableStateFlow(false)
     private var startedActivities = 0
@@ -153,6 +164,7 @@ object DynamicIsland : KoinComponent {
         val playing: Boolean,
         val hasTrack: Boolean,
         val notificationGone: Boolean,
+        val userHidden: Boolean,
     ) {
         /** What the window itself is made of: only a change here makes a new window. */
         val build get() = listOf(accessibility)
@@ -161,7 +173,7 @@ object DynamicIsland : KoinComponent {
         fun describe() =
             "enabled=$enabled, in app=$foreground, playing=$playing, hasTrack=$hasTrack, accessibility=$accessibility, " +
                 "position=${look.position ?: "auto"}, lyrics=${look.lyrics}, cal=${look.cal}, offset=${look.offset}, twoLine=${look.twoLine}, " +
-                "calibrating=${look.calibrating}, notificationGone=$notificationGone"
+                "calibrating=${look.calibrating}, notificationGone=$notificationGone, userHidden=$userHidden"
     }
 
     /** Called once from Application.onCreate, after Koin has started. */
@@ -264,9 +276,9 @@ object DynamicIsland : KoinComponent {
                 foreground,
                 handler.controlState.map { it.isPlaying },
                 combine(handler.nowPlayingState.map { it.isNotEmpty() }, recheck) { has, _ -> has },
-                notificationGone,
-            ) { (on, l, acc), fg, playing, hasTrack, gone ->
-                Want(on, l, acc, fg, playing, hasTrack, gone)
+                combine(notificationGone, userHidden) { gone, hid -> gone to hid },
+            ) { (on, l, acc), fg, playing, hasTrack, (gone, hid) ->
+                Want(on, l, acc, fg, playing, hasTrack, gone, hid)
             }.distinctUntilChanged()
                 .collectLatest { want ->
                     // collectLatest cancels the delays below when the inputs change again, so a
@@ -274,6 +286,17 @@ object DynamicIsland : KoinComponent {
                     // never gets to attach or detach the window: only a state that holds does.
                     IslandLog.verbose("inputs", "inputs: ${want.describe()}")
                     val now = SystemClock.elapsedRealtime()
+                    // Hidden by hand: back when the app is opened, or when playback starts again
+                    // after a real pause/stop (not a track change's moment of buffering).
+                    if (want.userHidden) {
+                        val resumed = want.playing && !wasPlaying && pausedSince > 0 && now - pausedSince >= RESUME_AFTER_PAUSE_MS
+                        if (want.foreground || resumed) {
+                            IslandLog.event("undismissed", "island shown again: ${if (want.foreground) "SimpMusic opened" else "playback started after a pause"}")
+                            userHidden.value = false
+                        }
+                    }
+                    if (!want.playing && wasPlaying) pausedSince = now
+                    if (want.playing) pausedSince = 0L
                     if (want.playing || wasPlaying) lastPlayingAt = now
                     wasPlaying = want.playing
                     if (want.playing && notificationGone.value) notificationGone.value = false
@@ -281,7 +304,7 @@ object DynamicIsland : KoinComponent {
                     // Paused: the island stays (cover + pause sign) for 10 minutes, unless the queue
                     // is cleared or the media notification is swiped away.
                     val pausedKeep = outside && !want.playing && !want.notificationGone && pausedLeftMs() > 0
-                    val show = want.calibrating || (outside && want.playing) || pausedKeep
+                    val show = want.calibrating || (!want.userHidden && ((outside && want.playing) || pausedKeep))
                     if (show) {
                         val current = host
                         when {
@@ -311,7 +334,7 @@ object DynamicIsland : KoinComponent {
                             // notification swiped away: go at once. Anything else must hold first.
                             // (A song still loaded but not shown any more = paused for the full 10 minutes.)
                             val immediate =
-                                !want.enabled || want.foreground || want.notificationGone ||
+                                !want.enabled || want.foreground || want.notificationGone || want.userHidden ||
                                     (want.hasTrack && !want.playing) ||
                                     (shownWith?.calibrating == true && !want.calibrating)
                             if (!immediate) delay(HIDE_STABLE_MS)
@@ -362,6 +385,7 @@ object DynamicIsland : KoinComponent {
 
     private fun hideReason(want: Want): String =
         when {
+            want.userHidden -> "hidden by the user"
             !want.enabled && !want.calibrating -> "setting off"
             want.foreground -> "SimpMusic is open"
             !want.hasTrack -> "nothing queued"
@@ -409,6 +433,7 @@ object DynamicIsland : KoinComponent {
                     scope = scope,
                     initialLook = want.look,
                     onOffsetChosen = ::saveOffset,
+                    onDismiss = ::dismissByUser,
                 ).also { it.show() }
             shownWith = want
             IslandLog.event(
@@ -450,6 +475,30 @@ object DynamicIsland : KoinComponent {
         }
     }
 
+    /** The user hid the island ([how]: "×", "fling" or "menu"): gone until the app opens or playback restarts. */
+    internal fun dismissByUser(how: String) {
+        if (userHidden.value) return
+        IslandLog.event("dismissed", "dismissed by $how")
+        userHidden.value = true
+        if (!hideToastShown) {
+            hideToastShown = true
+            app?.let { ctx ->
+                runCatching { Toast.makeText(ctx, "Island hidden — opens again when you open SimpMusic", Toast.LENGTH_LONG).show() }
+            }
+        }
+    }
+
+    /** Opens SimpMusic on its Settings screen (the island's settings are under SimpMusic Fix there). */
+    internal fun openIslandSettings(context: Context) {
+        runCatching {
+            context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+                it.data = android.net.Uri.parse("simpmusic://island-settings")
+                it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                context.startActivity(it)
+            }
+        }.onFailure { Logger.e(ISLAND_TAG, "could not open the island settings: ${it.message}") }
+    }
+
     internal fun openApp(context: Context) {
         runCatching {
             context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
@@ -463,6 +512,7 @@ object DynamicIsland : KoinComponent {
     private const val NOTIFICATION_POLL_MS = 3_000L
     private const val SHOW_STABLE_MS = 250L
     private const val HIDE_STABLE_MS = 1_500L
+    private const val RESUME_AFTER_PAUSE_MS = 1_500L
     internal const val LEAVE_MS = 260L
 }
 
@@ -554,7 +604,8 @@ internal class IslandGeometry(
         // grows leftwards); at home it hugs its anchor and is only kept off the right edge.
         left = IslandMath.pillLeft(left, w, screenWidth, dp(IslandMath.EDGE_MARGIN_DP), offset.isHome)
         if (!offset.isHome) {
-            t = t.coerceIn(0f, max(0f, screenHeight * 0.5f - h))
+            // Anywhere down to 12 dp above the navigation bar / dock (fix-26 stopped at half the screen).
+            t = IslandMath.clampTop(t, h, screenHeight, navBar, dp(IslandMath.EDGE_MARGIN_DP))
         }
         return RectF(left, t, left + w, t + h)
     }
@@ -593,10 +644,9 @@ internal class IslandGeometry(
         val left = ((screenWidth - w) / 2f).roundToInt().toFloat()
         val right = screenWidth - left
         val h = dp(CARD_H_DP)
-        val pillBottom = pillAt(fixedW).bottom
-        val wantTop = if (aboveStatusBar) max(statusBar.toFloat(), pillBottom) + dp(6f) else max(statusBar.toFloat(), pillBottom) + dp(6f)
-        val maxTop = screenHeight - navBar - margin - h
-        val top = wantTop.coerceAtMost(maxTop).coerceAtLeast(statusBar.toFloat())
+        val pill = pillAt(fixedW)
+        // Below the pill as before; above it when the pill was dragged too low for the card to fit.
+        val top = IslandMath.cardTop(pill.top, pill.bottom, h, statusBar, screenHeight, navBar, margin, dp(6f))
         return RectF(left, top, right, top + h)
     }
 
@@ -767,6 +817,8 @@ internal class IslandHost(
     private val scope: CoroutineScope,
     initialLook: IslandLook,
     private val onOffsetChosen: (IslandOffset) -> Unit,
+    /** The user hid the island: "×" (dropped on the close target), "fling" (flicked up) or "menu". */
+    private val onDismiss: (String) -> Unit = {},
 ) : LifecycleOwner,
     SavedStateRegistryOwner {
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -1146,22 +1198,97 @@ internal class IslandHost(
         updateHidden("settings changed")
     }
 
+    /** Where the finger has taken the pill (dp offset), before the close target's magnet pulls it. */
+    private var fingerOffset: IslandOffset? = null
+
+    /** The saved position when the drag began: kept when the island is hidden by a drag. */
+    private var dragStartOffset: IslandOffset? = null
+
+    /** The pill is held by the close target's magnet. */
+    private var magnetized = false
+    private var closeTarget: CloseTargetWindow? = null
+
     private fun onDrag(
         dxPx: Float,
         dyPx: Float,
+        fromStartY: Float,
     ) {
         val g = geometry.value
-        val o = g.offset
         if (!dragging.value) {
             dragging.value = true
             expanded.value = false
+            dragStartOffset = g.offset
+            fingerOffset = g.offset
+            magnetized = false
         }
-        geometry.value = g.withOffset(o.copy(dx = o.dx + dxPx / g.density, dy = o.dy + dyPx / g.density))
+        val f = (fingerOffset ?: g.offset).let { it.copy(dx = it.dx + dxPx / g.density, dy = it.dy + dyPx / g.density) }
+        fingerOffset = f
+        // Musixmatch-style close target: shown once the pill was pulled far enough down.
+        if (closeTarget == null && IslandMath.revealsClose(fromStartY, g.density)) {
+            closeTarget =
+                runCatching { CloseTargetWindow(context, windowType, g).also { it.show() } }
+                    .onFailure { IslandLog.event("closeTarget", "close target could not be shown: ${it.message}") }
+                    .getOrNull()
+            IslandLog.verbose("close", "close target shown")
+        }
+        var shown = f
+        val ct = closeTarget
+        if (ct != null) {
+            // Where the pill would be at the finger's offset, and whether the magnet takes it.
+            val r = g.withOffset(f).let { if (it.aroundHole) it.resting() else it.compact(textW()) }
+            val c = IslandMath.closeTarget(g.screenWidth, g.screenHeight, g.navBar, g.density)
+            val held = IslandMath.inMagnet(r.centerX(), r.centerY(), c[0], c[1], g.density)
+            if (held) {
+                // Centre the pill on the target.
+                shown = f.copy(dx = f.dx + (c[0] - r.centerX()) / g.density, dy = f.dy + (c[1] - r.centerY()) / g.density)
+            }
+            if (held != magnetized) {
+                magnetized = held
+                ct.setActive(held)
+                if (held) {
+                    root?.performHapticFeedback(
+                        android.view.HapticFeedbackConstants.CLOCK_TICK,
+                        android.view.HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING,
+                    )
+                }
+            }
+        }
+        geometry.value = g.withOffset(shown)
+    }
+
+    /** The lyric width the pill had at the last cover (so the magnet centres the pill as drawn). */
+    private fun textW(): Float {
+        val r = lastTarget ?: return 0f
+        val g = geometry.value
+        return max(0f, r.width() - g.fixedW - g.dp(8f))
+    }
+
+    private fun removeCloseTarget() {
+        closeTarget?.let { ct -> runCatching { ct.dismiss() } }
+        closeTarget = null
+        magnetized = false
+    }
+
+    /** Hidden by a drag (dropped on ×) or a flick: the saved position stays what it was before the drag. */
+    private fun dismissFromDrag(how: String) {
+        // Nothing is saved: the stored position is still the one from before the drag, and this
+        // window leaves from where the pill is now (into the × or upwards), without jumping back.
+        IslandLog.verbose("dismiss", "hidden by $how; saved position stays ${dragStartOffset ?: IslandOffset()}")
+        removeCloseTarget()
+        fingerOffset = null
+        dragging.value = false
+        onDismiss(how)
     }
 
     /** Dropped at [rect] (screen px): snaps to the camera hole or the top centre when near, then saves. */
     private fun onDragEnd(rect: RectF) {
         if (!dragging.value) return
+        if (magnetized) {
+            dismissFromDrag("×")
+            return
+        }
+        removeCloseTarget()
+        fingerOffset = null
         val g = geometry.value
         val near = g.dp(SNAP_DP)
         val hole = g.hole
@@ -1241,6 +1368,14 @@ internal class IslandHost(
                             expanded.value = false
                             DynamicIsland.openApp(context)
                         },
+                        onOpenSettings = {
+                            expanded.value = false
+                            DynamicIsland.openIslandSettings(context)
+                        },
+                        onHide = {
+                            expanded.value = false
+                            onDismiss("menu")
+                        },
                     )
                 }
             }
@@ -1253,6 +1388,16 @@ internal class IslandHost(
                 private var downY = 0f
                 private var lastX = 0f
                 private var lastY = 0f
+                private var velocity: android.view.VelocityTracker? = null
+
+                /** Velocity in screen coordinates: the window moves under the finger, so its local x/y would not do. */
+                private fun track(e: MotionEvent) {
+                    val vt = velocity ?: return
+                    val c = MotionEvent.obtain(e)
+                    c.setLocation(e.rawX, e.rawY)
+                    vt.addMovement(c)
+                    c.recycle()
+                }
 
                 /** Whether a touch at screen ([x], [y]) is on the compact pill itself. */
                 private fun onPill(
@@ -1279,8 +1424,12 @@ internal class IslandHost(
                             downY = event.rawY
                             lastX = downX
                             lastY = downY
+                            velocity?.recycle()
+                            velocity = if (tracking) android.view.VelocityTracker.obtain() else null
+                            track(event)
                         }
                         MotionEvent.ACTION_MOVE -> {
+                            if (tracking) track(event)
                             if (tracking && !moving && kotlin.math.hypot(event.rawX - downX, event.rawY - downY) > slop) {
                                 moving = true
                                 // Compose's tap is cancelled: this touch is a drag now.
@@ -1290,7 +1439,7 @@ internal class IslandHost(
                                 IslandLog.verbose("drag", "drag started at (${downX.toInt()},${downY.toInt()})")
                             }
                             if (moving) {
-                                onDrag(event.rawX - lastX, event.rawY - lastY)
+                                onDrag(event.rawX - lastX, event.rawY - lastY, event.rawY - downY)
                                 lastX = event.rawX
                                 lastY = event.rawY
                                 return true
@@ -1300,8 +1449,29 @@ internal class IslandHost(
                             val wasMoving = moving
                             tracking = false
                             moving = false
+                            track(event)
+                            val vt = velocity
+                            velocity = null
+                            var vx = 0f
+                            var vy = 0f
+                            if (vt != null) {
+                                vt.computeCurrentVelocity(1000)
+                                vx = vt.xVelocity
+                                vy = vt.yVelocity
+                                vt.recycle()
+                            }
                             if (wasMoving) {
-                                lastTarget?.let { onDragEnd(RectF(it)) } ?: run { dragging.value = false }
+                                val flick = event.actionMasked == MotionEvent.ACTION_UP && IslandMath.isFlingUp(vx, vy, geometry.value.density)
+                                when {
+                                    flick -> {
+                                        IslandLog.verbose("fling", "flicked up at ${vy.toInt()} px/s (vx ${vx.toInt()})")
+                                        dismissFromDrag("fling")
+                                    }
+                                    else -> lastTarget?.let { onDragEnd(RectF(it)) } ?: run {
+                                        removeCloseTarget()
+                                        dragging.value = false
+                                    }
+                                }
                                 return true
                             }
                         }
@@ -1364,6 +1534,7 @@ internal class IslandHost(
     }
 
     fun dismiss() {
+        removeCloseTarget()
         sampler?.cancel()
         sampler = null
         listOfNotNull(pendingShrink, pendingCheck, revealTimeout).forEach { mainHandler.removeCallbacks(it) }

@@ -54,6 +54,8 @@ data class FixRelease(
     /** The dex-metadata (.dm, baseline profile) file attached to the release, if any. */
     val dmUrl: String? = null,
     val dmSha256: String? = null,
+    /** Why the last update on this phone fell back from its patch to the full APK, if it did. */
+    val lastPatchFailure: String? = null,
 ) {
     /** What the phone actually downloads. */
     val downloadSize: Long get() = delta?.patchSize ?: apkSize
@@ -126,6 +128,14 @@ object FixUpdate {
     private val _state = MutableStateFlow<FixDownloadState>(FixDownloadState.Idle)
     val state: StateFlow<FixDownloadState> = _state
 
+    /** A line the progress dialog shows under the bar (e.g. why the patch was dropped for the full app). */
+    private val _note = MutableStateFlow<String?>(null)
+    val note: StateFlow<String?> = _note
+
+    fun setNote(line: String?) {
+        _note.value = line
+    }
+
     fun offer(release: FixRelease) {
         _offered.value = release
         _offerSeq.value = _offerSeq.value + 1
@@ -142,6 +152,12 @@ object FixUpdate {
                 "download started: full ${release.apkName} (${release.apkSize} bytes) from ${release.apkUrl}"
             },
         )
+        _note.value =
+            if (release.delta != null) {
+                "Patch from your fix-${release.delta.baseRun}: ${formatMb(release.delta.patchSize)} instead of ${formatMb(release.apkSize)}"
+            } else {
+                release.fullReason
+            }
         _state.value = FixDownloadState.Downloading(release, 0, release.downloadSize)
         job =
             scope.launch {
@@ -222,6 +238,8 @@ fun FixUpdateProgressDialog() {
                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             Text(formatMb(s.bytes), style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp))
                         }
+                        val note by FixUpdate.note.collectAsStateWithLifecycle()
+                        note?.let { Text(it, style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp)) }
                         Text(
                             "Then it installs here; Android may ask you to confirm once. Your sign-ins and library stay.",
                             style = typo().bodySmall,

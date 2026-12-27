@@ -29,6 +29,9 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
+import androidx.compose.foundation.MarqueeSpacing
+import androidx.compose.animation.Crossfade
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -115,6 +118,8 @@ import androidx.compose.ui.unit.Constraints
 import com.maxrave.simpmusic.ui.icon.Favorite
 import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.OpenInNew
+import com.maxrave.simpmusic.ui.icon.Close
+import com.maxrave.simpmusic.ui.icon.Settings
 import kotlin.math.max
 
 private val FALLBACK_TINT = Color(0xFF8AB4F8)
@@ -217,7 +222,9 @@ private fun layoutPillText(
 ): PillText? {
     val text = lyric?.text ?: info ?: return null
     val single = measurer.measure(text, LYRIC_STYLE, maxLines = 1, softWrap = false)
-    val w = single.size.width.toFloat()
+    // 2 dp of slack (minW is 40 dp): rounding between this measure and the Text's own never makes
+    // a line that fits start scrolling.
+    val w = single.size.width.toFloat() + minW / 20f
     if (lyric == null) return PillText("info:$text", TextMode.INFO, w.coerceIn(minW, maxW), 0f, text)
     if (w <= maxW) return PillText(lyric.key, TextMode.FIT, w.coerceAtLeast(minW), 0f, text)
     if (twoLine) {
@@ -325,6 +332,8 @@ internal fun IslandContent(
     onTap: () -> Unit,
     onCollapse: () -> Unit,
     onOpenApp: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onHide: () -> Unit = {},
 ) {
     val now by handler.nowPlayingState.collectAsState()
     val control by handler.controlState.collectAsState()
@@ -579,6 +588,8 @@ internal fun IslandContent(
                         onPlayPause = { scope.launch { handler.onPlayerEvent(PlayerEvent.PlayPause) } },
                         onNext = { scope.launch { handler.onPlayerEvent(PlayerEvent.Next) } },
                         onOpenApp = onOpenApp,
+                        onOpenSettings = onOpenSettings,
+                        onHide = onHide,
                     )
                 }
                 if (t < 0.6f) {
@@ -666,24 +677,39 @@ private fun CompactRow(
         }
         Spacer(Modifier.width(8.dp))
         if (pillText != null) {
-            AnimatedContent(
-                targetState = pillText,
-                contentKey = { it.key },
-                transitionSpec = { fadeIn(tween(240)) togetherWith fadeOut(tween(180)) },
-                label = "islandLyric",
-                modifier = Modifier.weight(1f),
-            ) { pt ->
-                PillTextView(pt, lyric?.takeIf { it.key == pt.key }, position)
+            // One text slot, as wide as the pill keeps for it: the new line crossfades over the old
+            // (lyric line, chunk or the title — artist line), the old one is gone once it has faded,
+            // and anything wider than the slot scrolls (marquee) instead of being clipped.
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clipToBounds(),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Crossfade(
+                    targetState = pillText,
+                    animationSpec = tween(220),
+                    label = "islandLyric",
+                ) { pt ->
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+                        PillTextView(pt, lyric?.takeIf { it.key == pt.key }, position)
+                    }
+                }
             }
             Spacer(Modifier.width(8.dp))
         } else {
             Spacer(Modifier.weight(1f))
         }
+        // The play-state glyph always takes exactly the width the pill's size reserves for it, so the
+        // text slot is never squeezed by a few dp (fix-26: the pause icon was 2 dp wider than that,
+        // and a title that just fitted started a marquee with a big gap in the middle).
         val glyph = (minOf(h, baseH).value * 0.5f).coerceIn(10f, 16f)
-        if (playing) {
-            Equalizer(playing = true, tint = tint, height = glyph)
-        } else {
-            Icon(SimpIcons.Pause, contentDescription = "Paused", tint = tint, modifier = Modifier.size((glyph + 4f).dp))
+        Box(Modifier.width(with(density) { geometry.eqWidth.toDp() }), contentAlignment = Alignment.Center) {
+            if (playing) {
+                Equalizer(playing = true, tint = tint, height = glyph)
+            } else {
+                Icon(SimpIcons.Pause, contentDescription = "Paused", tint = tint, modifier = Modifier.size(minOf(glyph + 2f, 18f).dp))
+            }
         }
     }
 }
@@ -707,19 +733,9 @@ private fun PillTextView(
     position: Long,
 ) {
     when (pt.mode) {
-        TextMode.INFO ->
-            Text(
-                pt.text,
-                maxLines = 1,
-                softWrap = false,
-                style = LYRIC_STYLE,
-                color = Color.White.copy(alpha = 0.85f),
-                // Slow, and only when the title is longer than the pill.
-                modifier = Modifier.basicMarquee(iterations = Int.MAX_VALUE, initialDelayMillis = 1_500, velocity = 24.dp),
-            )
+        TextMode.INFO -> MarqueeLine(pt.text, LYRIC_STYLE.copy(color = Color.White.copy(alpha = 0.85f)))
 
-        TextMode.FIT ->
-            Text(pt.text, maxLines = 1, softWrap = false, style = sweptStyle(if (lyric != null) sweep(lyric, position) else 1f))
+        TextMode.FIT -> MarqueeLine(pt.text, sweptStyle(if (lyric != null) sweep(lyric, position) else 1f))
 
         TextMode.TWO_LINES -> {
             val (l1, l2) = pt.lines!!
@@ -741,11 +757,65 @@ private fun PillTextView(
             ) { idx ->
                 val c = chunks[idx.coerceIn(0, chunks.lastIndex)]
                 val f = if (lyric == null) 1f else ((position - c.start).toFloat() / (c.end - c.start).coerceAtLeast(1L)).coerceIn(0f, 1f)
-                Text(c.text, maxLines = 1, softWrap = false, style = sweptStyle(f))
+                MarqueeLine(c.text, sweptStyle(f))
             }
         }
 
         TextMode.WINDOW -> WindowedLine(pt, lyric, position)
+    }
+}
+
+/**
+ * One line that scrolls slowly (marquee) when it is wider than its slot, with soft edges, and sits
+ * still when it fits. Never clipped mid-letter at a fixed spot.
+ */
+@Composable
+private fun MarqueeLine(
+    text: String,
+    style: TextStyle,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterStart) {
+        val measurer = rememberTextMeasurer()
+        val avail = constraints.maxWidth
+        val needed = remember(text, style.fontSize, style.fontWeight) { measurer.measure(text, style, maxLines = 1, softWrap = false).size.width }
+        if (needed <= avail + 1) {
+            Text(text, maxLines = 1, softWrap = false, style = style)
+        } else {
+            val fade = 10.dp
+            Text(
+                text,
+                maxLines = 1,
+                softWrap = false,
+                style = style,
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+                        .drawWithContent {
+                            drawContent()
+                            val f = fade.toPx()
+                            drawRect(
+                                Brush.horizontalGradient(0f to Color.Transparent, f / size.width to Color.Black, startX = 0f, endX = size.width),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                            )
+                            drawRect(
+                                Brush.horizontalGradient(
+                                    (1f - f / size.width) to Color.Black,
+                                    1f to Color.Transparent,
+                                    startX = 0f,
+                                    endX = size.width,
+                                ),
+                                blendMode = androidx.compose.ui.graphics.BlendMode.DstIn,
+                            )
+                        }.basicMarquee(
+                            iterations = Int.MAX_VALUE,
+                            initialDelayMillis = 1_500,
+                            repeatDelayMillis = 1_500,
+                            spacing = MarqueeSpacing(28.dp),
+                            velocity = 26.dp,
+                        ),
+            )
+        }
     }
 }
 
@@ -828,7 +898,12 @@ private fun ExpandedCard(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onOpenApp: () -> Unit,
+    onOpenSettings: () -> Unit = {},
+    onHide: () -> Unit = {},
 ) {
+    // The ••• menu, drawn inside the card (no popup window: the island is an overlay window).
+    var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(alpha < 0.5f) { if (alpha < 0.5f) menuOpen = false }
     Box(
         Modifier
             .requiredSize(width.dp, height.dp)
@@ -887,7 +962,20 @@ private fun ExpandedCard(
                     )
                 }
                 Spacer(Modifier.width(8.dp))
-                Equalizer(playing = playing, tint = tint, height = 16f)
+                // ••• : opens the card's menu (Hide island, Open app, Island settings).
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .pointerInput(Unit) { detectTapGestures(onTap = { menuOpen = !menuOpen }) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                        repeat(3) {
+                            Box(Modifier.size(4.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.85f)))
+                        }
+                    }
+                }
             }
             Spacer(Modifier.height(14.dp))
             GlowBar(
@@ -938,6 +1026,57 @@ private fun ExpandedCard(
                 }
             }
         }
+        if (menuOpen) {
+            // A tap anywhere else on the card closes the menu.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) { detectTapGestures(onTap = { menuOpen = false }) },
+            )
+            Column(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 50.dp, end = 12.dp)
+                    .width(196.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color(0xF2232325))
+                    .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
+                    .padding(vertical = 4.dp),
+            ) {
+                CardMenuItem(SimpIcons.Close, "Hide island") {
+                    menuOpen = false
+                    onHide()
+                }
+                CardMenuItem(SimpIcons.OpenInNew, "Open app") {
+                    menuOpen = false
+                    onOpenApp()
+                }
+                CardMenuItem(SimpIcons.Settings, "Island settings") {
+                    menuOpen = false
+                    onOpenSettings()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CardMenuItem(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(40.dp)
+            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) }
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(12.dp))
+        Text(label, color = Color.White, fontSize = 14.sp, maxLines = 1)
     }
 }
 

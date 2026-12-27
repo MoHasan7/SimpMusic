@@ -94,6 +94,13 @@ class AndroidFixUpdater(
                         fullReason = if (pick == null) "Full download: this release has no patch" else pick.fullReason,
                         dmUrl = pick?.dmName?.let { byName[it]?.optString("browser_download_url") },
                         dmSha256 = pick?.dmSha256,
+                        // Shown once, in the next update dialog after the fallback.
+                        lastPatchFailure =
+                            if (run > currentRun) {
+                                runCatching { failureFile.takeIf { it.exists() }?.readText()?.trim()?.ifBlank { null }.also { failureFile.delete() } }.getOrNull()
+                            } else {
+                                null
+                            },
                     )
                 } finally {
                     conn.disconnect()
@@ -157,12 +164,15 @@ class AndroidFixUpdater(
             val sha = installedSha256()
             val hit = usable.firstOrNull { sha.equals(it.optString("base_sha256"), ignoreCase = true) }
             if (hit == null) {
+                val mine = usable.firstOrNull { it.optInt("base_run", -1) == currentRun }
+                val installedSize = File(context.applicationInfo.sourceDir).length()
                 val reason =
                     when {
                         bases.isNotEmpty() && currentRun < bases.first() ->
                             "Full download: your build fix-$currentRun is older than the patch bases (fix-${bases.first()}–fix-${bases.last()})"
-                        currentRun in bases ->
-                            "Full download: your installed fix-$currentRun isn't the published one, so no patch fits"
+                        mine != null ->
+                            "Full download: your installed fix-$currentRun isn't the published one, so no patch fits " +
+                                "(installed sha256 ${sha.take(8)}…, $installedSize bytes; published ${mine.optString("base_sha256").take(8)}…, ${mine.optLong("base_size")} bytes)"
                         else -> "Full download: there is no patch from your build fix-$currentRun"
                     }
                 Logger.i(UPDATE_TAG, "delta: none fits (installed sha256 ${sha.take(16)}…): $reason")
@@ -178,11 +188,11 @@ class AndroidFixUpdater(
                     targetSha256 = hit.optString("target_sha256").ifBlank { m.getString("target_sha256") },
                     targetSize = hit.optLong("target_size", m.optLong("target_size", -1L)),
                 )
-            Logger.i(UPDATE_TAG, "delta: usable, ${hit.optString("patch")} (${hit.optString("format")}), ${delta.patchSize} bytes instead of the full APK")
+            Logger.i(UPDATE_TAG, "delta: usable, ${hit.optString("patch")} (${hit.optString("format")}), ${delta.patchSize} bytes instead of the full APK (installed sha256 ${sha.take(16)}…)")
             DeltaPick(delta, null, dmName, dmSha)
         }.getOrElse {
-            Logger.w(UPDATE_TAG, "delta: could not read the patch list (${it.message}), full APK instead")
-            DeltaPick(null, "Full download: the patch list couldn't be read", null, null)
+            Logger.w(UPDATE_TAG, "delta: could not read the patch list (${it::class.simpleName}: ${it.message}), full APK instead")
+            DeltaPick(null, "Full download: the patch list couldn't be read (${it::class.simpleName}: ${it.message})", null, null)
         }
 
     override suspend fun downloadAndInstall(
@@ -202,7 +212,13 @@ class AndroidFixUpdater(
                         runCatching { fromDelta(delta, dir, target, onProgress, onStage) }
                             .onFailure {
                                 if (it is kotlinx.coroutines.CancellationException) throw it
-                                Logger.w(UPDATE_TAG, "delta failed (${it.message}), downloading the full APK instead")
+                                // Never silent: the dialog says it, and the next update dialog and the
+                                // diagnostics report say why (fix-25 -> 26 fell back with no trace).
+                                val why = "${it::class.simpleName}: ${it.message}"
+                                Logger.w(UPDATE_TAG, "delta failed ($why), downloading the full APK instead")
+                                val line = "the patch from fix-${delta.baseRun} failed ($why), so the full app (${formatMb(release.apkSize)}) was downloaded"
+                                runCatching { failureFile.writeText(line + "\n") }
+                                FixUpdate.setNote("The patch couldn't be applied ($why); downloading the full app (${formatMb(release.apkSize)}) instead")
                             }.getOrNull()
                 }
                 if (apk == null) {
@@ -259,6 +275,7 @@ class AndroidFixUpdater(
         target.delete()
         if (!out.renameTo(target)) error("could not save the rebuilt APK")
         patch.delete()
+        runCatching { failureFile.delete() }
         Logger.i(
             UPDATE_TAG,
             "delta applied in ${SystemClock.elapsedRealtime() - ta} ms: rebuilt ${target.name} (${target.length()} bytes), sha256 verified; $stats",
@@ -481,6 +498,9 @@ class AndroidFixUpdater(
 
     // An update to this very app ends this process, so its outcome is logged at the next start.
     private val pendingFile get() = File(context.filesDir, "fix-update-pending.txt")
+
+    /** Why the last update fell back from its patch to the full APK (shown in the next update dialog). */
+    private val failureFile get() = File(context.filesDir, "fix-update-patch-failure.txt")
 
     private fun notePending(
         target: Int,

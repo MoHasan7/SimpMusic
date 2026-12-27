@@ -188,7 +188,57 @@ object FixDeltaApplier {
         old.readFully(bytes)
         // A raw deflate stream (nowrap) needs one dummy byte at the end for java.util.zip.Inflater.
         val padded = bytes.copyOf(bytes.size + 1)
-        return InflaterInputStream(ByteArrayInputStream(padded), Inflater(true), 64 * 1024)
+        val inf = Inflater(true)
+        // A stream given its own Inflater does not end() it on close: done here, so the native
+        // zlib state is freed at once instead of whenever the GC gets to it.
+        return object : InflaterInputStream(ByteArrayInputStream(padded), inf, 64 * 1024) {
+            override fun close() {
+                try {
+                    super.close()
+                } finally {
+                    inf.end()
+                }
+            }
+        }
+    }
+
+    /** Inflates one raw-deflate entry of the old APK into a new array of exactly [raw] bytes. */
+    private fun inflateExact(
+        old: RandomAccessFile,
+        off: Long,
+        csize: Long,
+        raw: Int,
+    ): ByteArray {
+        if (csize < 0 || csize > Int.MAX_VALUE) error("bad compressed size $csize")
+        val comp = ByteArray(csize.toInt())
+        old.seek(off)
+        old.readFully(comp)
+        val out = ByteArray(raw)
+        val inf = Inflater(true)
+        try {
+            inf.setInput(comp)
+            var n = 0
+            var padded = false
+            while (n < raw) {
+                val r = inf.inflate(out, n, raw - n)
+                n += r
+                if (r == 0) {
+                    when {
+                        inf.finished() || inf.needsDictionary() -> break
+                        // A raw deflate stream wants one dummy byte at its end (java.util.zip.Inflater).
+                        inf.needsInput() && !padded -> {
+                            padded = true
+                            inf.setInput(ByteArray(1))
+                        }
+                        else -> break
+                    }
+                }
+            }
+            if (n != raw) error("source entry inflated to $n bytes, expected $raw")
+        } finally {
+            inf.end()
+        }
+        return out
     }
 
     /** One old entry's raw bytes (inflated when it was deflated). */
@@ -207,7 +257,9 @@ object FixDeltaApplier {
                 old.seek(off)
                 old.readFully(out)
             }
-            8 -> out = inflateEntry(old, off, csize).use { it.readBytes() }
+            // Straight into a buffer of the exact size (no growing copy, no padded copy): a 13 MB
+            // classes.dex used to need ~45 MB at once here, on a phone's limited app heap.
+            8 -> out = inflateExact(old, off, csize, raw.toInt())
             else -> error("method $method")
         }
         if (out.size.toLong() != raw) error("source entry is ${out.size} bytes, expected $raw")

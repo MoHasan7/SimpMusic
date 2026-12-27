@@ -1844,15 +1844,21 @@ class SharedViewModel(
                     if (release != null && release.runNumber > updater.currentRun) {
                         com.maxrave.logger.Logger.i(tag, "update available: ${release.tag} (${release.apkName}, ${release.apkSize} bytes)")
                         val mb: (Long) -> String = { com.maxrave.simpmusic.fix.update.formatMb(it) }
-                        val sizeLine =
-                            when {
-                                release.delta != null ->
-                                    "**Update size: ${mb(release.delta.patchSize)}** (only the changes since your fix-${release.delta.baseRun}; the full app is ${mb(release.apkSize)})"
-                                release.apkSize > 0 ->
-                                    "**Update size: ${mb(release.apkSize)}**" +
-                                        (release.fullReason?.let { "\n\n$it" } ?: "")
-                                else -> ""
+                        // Always a size line and a reason line: patch or full download, and why.
+                        val reasonLine =
+                            if (release.delta != null) {
+                                "Patch: made from your installed fix-${release.delta.baseRun} (its sha256 matches), the full app is ${mb(release.apkSize)}"
+                            } else {
+                                release.fullReason ?: "Full download: no reason recorded"
                             }
+                        val sizeLine =
+                            buildString {
+                                val size = release.delta?.patchSize ?: release.apkSize
+                                if (size > 0) append("**Update size: ${mb(size)}**\n\n")
+                                append(reasonLine)
+                                release.lastPatchFailure?.let { append("\n\nLast update: $it") }
+                            }
+                        com.maxrave.logger.Logger.i(tag, "update dialog: ${reasonLine}${release.lastPatchFailure?.let { "; last update: $it" } ?: ""}")
                         showedUpdateDialog = true
                         com.maxrave.simpmusic.fix.update.FixUpdate.offer(release)
                         _updateResponse.value =

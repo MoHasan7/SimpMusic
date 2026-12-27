@@ -90,4 +90,84 @@ internal object IslandMath {
             x.coerceIn(0, max(0, winW - w.roundToInt())),
             y.coerceIn(0, max(0, winH - h.roundToInt())),
         )
+
+    /**
+     * The top of a dragged pill [h] tall: anywhere from the top of the screen down to [marginPx]
+     * above the navigation bar / dock (fix-26 stopped it at half the screen).
+     */
+    fun clampTop(
+        t: Float,
+        h: Float,
+        screenH: Int,
+        navBar: Int,
+        marginPx: Float,
+    ): Float = t.coerceIn(0f, max(0f, screenH - navBar - marginPx - h))
+
+    /**
+     * The card's top: [gapPx] below the pill when it fits above the navigation bar (with
+     * [marginPx]), otherwise [gapPx] above the pill (a pill dragged low), and never above
+     * [statusBar] or below the bottom limit.
+     */
+    fun cardTop(
+        pillTop: Float,
+        pillBottom: Float,
+        cardH: Float,
+        statusBar: Int,
+        screenH: Int,
+        navBar: Int,
+        marginPx: Float,
+        gapPx: Float,
+    ): Float {
+        val maxTop = screenH - navBar - marginPx - cardH
+        val below = max(statusBar.toFloat(), pillBottom) + gapPx
+        if (below <= maxTop) return below
+        val above = pillTop - gapPx - cardH
+        if (above >= statusBar) return above
+        return below.coerceAtMost(maxTop).coerceAtLeast(statusBar.toFloat())
+    }
+
+    /** How far (dp) the pill must be dragged down from where the drag began before the close target shows. */
+    const val CLOSE_REVEAL_DP = 120f
+
+    /** The close target's radius, its centre's height above the nav bar, and the magnet's reach (dp). */
+    const val CLOSE_RADIUS_DP = 30f
+    const val CLOSE_ABOVE_NAV_DP = 96f
+    const val CLOSE_MAGNET_DP = 72f
+
+    /** The close target's centre (x, y) in screen px: bottom centre, above the nav bar / dock. */
+    fun closeTarget(
+        screenW: Int,
+        screenH: Int,
+        navBar: Int,
+        density: Float,
+    ): FloatArray = floatArrayOf(screenW / 2f, screenH - navBar - CLOSE_ABOVE_NAV_DP * density)
+
+    /** Whether a pill whose centre is at ([x], [y]) is pulled onto the close target at ([cx], [cy]). */
+    fun inMagnet(
+        x: Float,
+        y: Float,
+        cx: Float,
+        cy: Float,
+        density: Float,
+    ): Boolean {
+        val r = CLOSE_MAGNET_DP * density
+        val dx = x - cx
+        val dy = y - cy
+        return dx * dx + dy * dy <= r * r
+    }
+
+    /** Whether a finger [dyPx] below where the drag began has gone far enough to show the close target. */
+    fun revealsClose(
+        dyPx: Float,
+        density: Float,
+    ): Boolean = dyPx > CLOSE_REVEAL_DP * density
+
+    /** A quick upward flick: faster than [minVelocityDp] dp/s upwards, and more up than sideways. */
+    fun isFlingUp(
+        vx: Float,
+        vy: Float,
+        density: Float,
+        minVelocityDp: Float = 900f,
+    ): Boolean = vy < -minVelocityDp * density && -vy > kotlin.math.abs(vx) * 1.2f
 }
+

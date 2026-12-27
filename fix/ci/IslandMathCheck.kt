@@ -51,6 +51,45 @@ private fun case(
     check(IslandMath.inside(c[0], c[1], w, h, winW, winH), "$name: fallback clamp inside")
 }
 
+/** fix-27: the pill may go down to 12 dp above the nav bar; the card flips above a low pill; the × target. */
+private fun lowChecks(pillH: Float) {
+    val sw = 1080
+    val sh = 2400
+    val density = 3f
+    val nav = 144 // his 3-button nav bar, 48 dp
+    val margin = IslandMath.EDGE_MARGIN_DP * density
+    val bottomLimit = sh - nav - margin
+    // Dragged to y=2100 (fix-26 stopped it at ~1130): kept, only clamped at the bottom limit.
+    val t1 = IslandMath.clampTop(1900f, pillH, sh, nav, margin)
+    check(t1 == 1900f, "low drag: top 1900 kept (got $t1; fix-26 clamped to ${sh * 0.5f - pillH})")
+    val t2 = IslandMath.clampTop(2350f, pillH, sh, nav, margin)
+    check(t2 + pillH <= bottomLimit + 0.5f && t2 + pillH >= bottomLimit - 0.5f, "low drag past the dock: bottom at ${t2 + pillH} = 12 dp above the nav bar ($bottomLimit)")
+    check(IslandMath.clampTop(-50f, pillH, sh, nav, margin) == 0f, "drag above the top: clamped to 0")
+    // The low pill still sits in a window inside the screen, drawn inside it.
+    case("dragged low (above the dock)", 300f, t2, 330f, pillH, home = false)
+    // Card: below a high pill, above a low one, never past the bottom limit or above the status bar.
+    val cardH = 188f * density
+    val sb = 101
+    val gap = 6f * density
+    val hi = IslandMath.cardTop(2f, 2f + pillH, cardH, sb, sh, nav, margin, gap)
+    check(hi == 2f + pillH + gap, "card below a pill at the top (top $hi)")
+    val lo = IslandMath.cardTop(t2, t2 + pillH, cardH, sb, sh, nav, margin, gap)
+    check(lo + cardH <= t2 - gap + 0.5f && lo >= sb, "card above a low pill (card $lo..${lo + cardH}, pill top $t2)")
+    // The × target: bottom centre, above the nav bar, reachable by the pill's centre.
+    val c = IslandMath.closeTarget(sw, sh, nav, density)
+    check(c[0] == sw / 2f && c[1] < sh - nav && c[1] > sh * 0.6f, "close target at (${c[0]},${c[1]}) bottom centre above the nav bar")
+    val tc = IslandMath.clampTop(c[1] - pillH / 2, pillH, sh, nav, margin)
+    check(kotlin.math.abs(tc + pillH / 2 - c[1]) < 0.5f, "a pill can be centred on the close target (top $tc)")
+    check(IslandMath.inMagnet(c[0] + 50f, c[1] - 60f, c[0], c[1], density), "magnet takes a pill 78 px off")
+    check(!IslandMath.inMagnet(c[0], c[1] - 400f, c[0], c[1], density), "magnet ignores a pill 400 px above")
+    check(!IslandMath.revealsClose(100f * density, density) && IslandMath.revealsClose(130f * density, density), "close target shows only past 120 dp of downward drag")
+    // Flick up: fast and mostly upward.
+    check(IslandMath.isFlingUp(0f, -4000f, density), "flick up at 4000 px/s is a dismiss")
+    check(!IslandMath.isFlingUp(0f, -1500f, density), "slow upward drag (1500 px/s) is not")
+    check(!IslandMath.isFlingUp(5000f, -3500f, density), "sideways throw is not")
+    check(!IslandMath.isFlingUp(0f, 4000f, density), "downward flick is not")
+}
+
 fun main() {
     // His OnePlus 8: hole centre x~77 px, r~53, pill height 101 px at top 2 (cal dx=2.1 dSize=-9.9).
     val pillH = 101f
@@ -63,6 +102,7 @@ fun main() {
     case("dragged, resting", camAnchor + 268.8f * 3, 2f + 264.1f * 3, 195f, pillH, home = false)
     case("dragged, lyric near right edge", camAnchor + 268.8f * 3, 2f + 264.1f * 3, 648f, pillH, home = false)
     case("dragged far left", -400f, 300f, 300f, pillH, home = false)
+    lowChecks(pillH)
     if (failures > 0) {
         println("$failures island math check(s) failed")
         exitProcess(1)
