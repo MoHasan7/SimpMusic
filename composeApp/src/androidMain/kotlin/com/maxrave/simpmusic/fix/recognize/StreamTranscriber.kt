@@ -39,6 +39,7 @@ internal object StreamTranscriber {
     private var recognizer: SpeechRecognizer? = null
     private var writer: Thread? = null
     private var writeSide: ParcelFileDescriptor? = null
+    private var readSide: ParcelFileDescriptor? = null
 
     @Volatile private var running = false
     private var videoId: String? = null
@@ -110,6 +111,7 @@ internal object StreamTranscriber {
                 return
             }
         writeSide = pipe[1]
+        readSide = pipe[0]
         recognizer = r
         running = true
         accepted = false
@@ -135,7 +137,8 @@ internal object StreamTranscriber {
             stop("start failed")
             return
         }
-        runCatching { pipe[0].close() }
+        // The read end stays open until stop(): the recognizer may take the intent only once its
+        // service has connected.
         startWriter(pipe[1])
     }
 
@@ -273,6 +276,8 @@ internal object StreamTranscriber {
         writer = null
         runCatching { writeSide?.close() }
         writeSide = null
+        runCatching { readSide?.close() }
+        readSide = null
         val r = recognizer
         recognizer = null
         if (r != null) {
