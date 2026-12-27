@@ -3,7 +3,7 @@
  *
  * The diagnostics report (Settings › SimpMusic Fix › Send diagnostics report) and the timeline it
  * carries. The timeline is a ring buffer on disk (files/diagnostics/timeline.log, about 1 MB at
- * most, so it survives restarts): every Fix/* log line at Info and above (island attach/detach/
+ * most, so it survives restarts): every Fix/... log line at Info and above (island attach/detach/
  * hidden changes with their inputs, updater steps, lyrics sources per song, ...), every error from
  * any tag with its stack trace, uncaught crashes, and, while "Record 60 s" runs, the island's
  * verbose lines. Nothing secret goes in the report: settings whose names or values look like a
@@ -107,7 +107,7 @@ actual object FixDiagnostics {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             runCatching {
-                writer.submit { appendNow(System.currentTimeMillis(), 'A', "Fix/Crash", "uncaught exception in thread \"${thread.name}\"", throwable) }
+                writer.submit(Runnable { appendNow(System.currentTimeMillis(), 'A', "Fix/Crash", "uncaught exception in thread \"${thread.name}\"", throwable) })
                     .get(1, TimeUnit.SECONDS)
             }
             previous?.uncaughtException(thread, throwable)
@@ -165,7 +165,7 @@ actual object FixDiagnostics {
         tmp.renameTo(file)
     }
 
-    /** Copies Fix/* lines (and every error, with its stack trace) into the timeline. */
+    /** Copies Fix/... lines (and every error, with its stack trace) into the timeline. */
     private object TimelineWriter : LogWriter() {
         override fun isLoggable(
             tag: String,
@@ -226,7 +226,7 @@ actual object FixDiagnostics {
         scope.launch {
             try {
                 // Flush the timeline first so the report holds everything up to now.
-                withContext(Dispatchers.IO) { runCatching { writer.submit {}.get(3, TimeUnit.SECONDS) } }
+                withContext(Dispatchers.IO) { runCatching { writer.submit(Runnable { }).get(3, TimeUnit.SECONDS) } }
                 val file = withContext(Dispatchers.IO) { writeReport(context, why) }
                 Logger.i(TAG, "report written: ${file.name}, ${file.length() / 1024} KB")
                 share(context, file)
@@ -321,7 +321,9 @@ actual object FixDiagnostics {
     private fun versionCode(context: Context): Long =
         runCatching {
             val info = context.packageManager.getPackageInfo(context.packageName, 0)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else @Suppress("DEPRECATION") info.versionCode.toLong()
+            @Suppress("DEPRECATION")
+            val legacy = info.versionCode.toLong()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) info.longVersionCode else legacy
         }.getOrDefault(0L)
 
     private fun buildTag(context: Context): String = versionCode(context).let { if (it > 100_000) "fix-${it - 100_000}" else "v$it" }
@@ -373,7 +375,9 @@ actual object FixDiagnostics {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     pm.getInstallSourceInfo(context.packageName).installingPackageName
                 } else {
-                    @Suppress("DEPRECATION") pm.getInstallerPackageName(context.packageName)
+                    @Suppress("DEPRECATION")
+                    val installer = pm.getInstallerPackageName(context.packageName)
+                    installer
                 }
             }
             safe("Install unknown apps allowed") { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) pm.canRequestPackageInstalls() else true }
@@ -484,7 +488,7 @@ actual object FixDiagnostics {
             section("Timeline (island attach/detach/hidden, updater, lyrics, errors; ring buffer, oldest first)")
             append(runCatching { ringFile?.takeIf { it.exists() }?.readText() }.getOrNull() ?: "(empty)\n")
 
-            section("App log: Fix/* lines and errors (last $LOG_LINES lines)")
+            section("App log: Fix/... lines and errors (last $LOG_LINES lines)")
             append(appLogTail())
 
             section("Error log (last 400 lines)")
@@ -498,7 +502,7 @@ actual object FixDiagnostics {
 
     private val head = Regex("""^.{0,48}?\b([VDIWEA])/([^:\s][^:]*): """)
 
-    /** Fix/* entries and every error entry from the App log, with their continuation lines. */
+    /** Fix/... entries and every error entry from the App log, with their continuation lines. */
     private fun appLogTail(): String =
         runCatching {
             val out = ArrayList<String>()

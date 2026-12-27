@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 /**
  * SimpMusic Fix: the diagnostics report (Settings › SimpMusic Fix › Send diagnostics report). One
  * text file with the build, the phone, the screen and camera hole, the island's state and settings,
- * recent Fix/* logs, crashes and ANRs, and the island/update/lyrics timeline, with cookies, tokens
+ * recent Fix/... logs, crashes and ANRs, and the island/update/lyrics timeline, with cookies, tokens
  * and account IDs removed, handed to Android's share sheet. Only Android builds one.
  */
 expect object FixDiagnostics {

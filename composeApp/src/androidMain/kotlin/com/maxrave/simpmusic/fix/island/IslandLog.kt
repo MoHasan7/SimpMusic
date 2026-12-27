@@ -29,7 +29,7 @@ internal object IslandLog {
         if (last == null || now - last >= minGapMs) {
             lastLogged[key] = now
             val n = skipped.remove(key) ?: 0
-            // The diagnostics writer copies Fix/* App-log lines into the timeline.
+            // The diagnostics writer copies Fix/... App-log lines into the timeline.
             Logger.i(ISLAND_TAG, if (n > 0) "$message (+$n more \"$key\" since the last one)" else message)
         } else {
             skipped[key] = (skipped[key] ?: 0) + 1
