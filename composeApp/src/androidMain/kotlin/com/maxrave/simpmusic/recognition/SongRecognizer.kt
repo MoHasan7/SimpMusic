@@ -282,13 +282,15 @@ internal object SongRecognizer {
                 "SONG" ->
                     (sec["metadata"] as? kotlinx.serialization.json.JsonArray)?.forEach { m ->
                         val o = m as? JsonObject
-                        if (o?.get("title")?.jsonPrimitive?.contentOrNull == "Album") album = o["text"]?.jsonPrimitive?.contentOrNull
+                        if (o?.get("title")?.jsonPrimitive?.contentOrNull == "Album") album = o?.get("text")?.jsonPrimitive?.contentOrNull
                     }
-                "LYRICS" ->
+                "LYRICS" -> {
                     lyrics =
                         (sec["text"] as? kotlinx.serialization.json.JsonArray)
                             ?.mapNotNull { (it as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull }
                             ?.takeIf { it.isNotEmpty() }
+                }
+                else -> {}
             }
         }
         val language = (track["languages"] as? kotlinx.serialization.json.JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull

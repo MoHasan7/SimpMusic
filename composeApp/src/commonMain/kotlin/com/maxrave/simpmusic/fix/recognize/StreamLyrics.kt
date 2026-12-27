@@ -47,7 +47,7 @@ object StreamLyrics {
             if (!setting.enabled) continue
             val source = setting.source
             if (source == LyricsSource.SIMPMUSIC || source == LyricsSource.YOUTUBE) continue
-            val lyrics =
+            val raw: Lyrics? =
                 try {
                     withTimeoutOrNull(12_000) {
                         withContext(Dispatchers.IO) {
@@ -76,8 +76,8 @@ object StreamLyrics {
                 } catch (e: Exception) {
                     Logger.w(RECOGNIZE_TAG, "lyrics ${source.id}: ${e::class.simpleName}")
                     null
-                }?.let { LyricsPromoFilter.clean(it, source.id) }
-                    ?.takeIf { !it.lines.isNullOrEmpty() }
+                }
+            val lyrics = raw?.let { LyricsPromoFilter.clean(it, source.id) }?.takeIf { !it.lines.isNullOrEmpty() }
             Logger.i(
                 RECOGNIZE_TAG,
                 "lyrics ${source.id} for \"$title\" - $artist (${durationSec ?: "?"} s): " +
