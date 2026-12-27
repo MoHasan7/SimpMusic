@@ -105,7 +105,8 @@ jobs:
       - name: Build
         run: |
           ./gradlew exportLibraryDefinitions
-          ./gradlew androidApp:assembleDebug
+          # A release-type build (not debuggable, no R8), same id and key as the debug builds before.
+          ./gradlew androidApp:assembleRelease
 
       - name: Pick the arm64 APK
         run: |

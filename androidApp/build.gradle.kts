@@ -87,10 +87,33 @@ android {
         }
     }
 
+    // SimpMusic Fix: release builds are signed with the same key as the debug builds before them
+    // (the build server writes it to ~/.android/debug.keystore), so they install over them.
+    signingConfigs {
+        create("fix") {
+            storeFile = file("${System.getProperty("user.home")}/.android/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+    }
+
+    lint {
+        // The build server builds; it does not lint.
+        checkReleaseBuilds = false
+        abortOnError = false
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // SimpMusic Fix: a non-debuggable build with the debug builds' id, version suffix and key,
+            // so it installs over them; no R8 (nothing gets stripped that reflection needs).
+            isMinifyEnabled = false
+            isShrinkResources = false
+            isDebuggable = false
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+            signingConfig = signingConfigs.getByName("fix")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
