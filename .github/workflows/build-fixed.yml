@@ -102,12 +102,28 @@ jobs:
             echo "::warning::No SIGNING_KEYSTORE secret yet. A new key was made: save the text in the SIGNING_KEYSTORE-save-me artifact as a repository secret named SIGNING_KEYSTORE."
           fi
 
+      - name: Decide how dex files are packed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # Dex files are stored uncompressed (so patches can diff them byte for byte) only once the
+          # app on the phone can apply byte-level patches: when the previous release's manifest lists
+          # "patches" (updater from fix-25 on). Until then a phone with an older updater would get a
+          # far bigger format-1 patch.
+          PREV=$(git tag -l 'fix-*' --sort=-v:refname | head -1 || true)
+          STORED=false
+          if [ -n "$PREV" ] && gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --pattern '*-delta.json' --dir prevman 2>/dev/null; then
+            if grep -q '"patches"' prevman/*-delta.json; then STORED=true; fi
+          fi
+          echo "previous release $PREV; stored dex: $STORED"
+          echo "STORED_DEX=$STORED" >> "$GITHUB_ENV"
+
       - name: Build
         run: |
           ./gradlew exportLibraryDefinitions
           # A release-type build (not debuggable, R8 shrinking without obfuscation, native libs stored
           # uncompressed), same id and key as the debug builds before.
-          ./gradlew androidApp:assembleRelease
+          ./gradlew androidApp:assembleRelease -Pfix.storedDex=$STORED_DEX
 
       - name: Pick the arm64 APK
         run: |
@@ -125,6 +141,16 @@ jobs:
           path: dist/*.apk
           # An APK is already compressed.
           compression-level: 0
+
+      - name: Build the delta checker (the app's own patch applier, compiled for the JVM)
+        if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') == '' }}
+        run: |
+          python3 -m pip install --quiet --break-system-packages bsdiff4
+          curl -sSL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip
+          unzip -q kc.zip -d kc
+          kc/kotlinc/bin/kotlinc composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt \
+            fix/ci/DeltaCheck.kt -include-runtime -d delta-check.jar
+          ls -l delta-check.jar
 
       - name: Publish as a GitHub Release (the app updates from it)
         # Only builds signed with the saved key: one signed with a fresh key cannot update the app.
@@ -146,38 +172,13 @@ jobs:
             fi
           } > notes.md
           NEW="dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk"
-          EXTRA=()
-          # Delta update: only the changes since the previous release's APK (the one a phone that
-          # kept up to date has installed). The app falls back to the full APK when it can't use it.
-          if [ -n "$PREV" ]; then
-            PREV_RUN="${PREV#fix-}"
-            mkdir -p prev
-            if gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --pattern '*-arm64.apk' --dir prev; then
-              OLD=$(ls prev/*.apk | head -1)
-              PATCH="dist/SimpMusic-Fix-${PREV_RUN}-to-${GITHUB_RUN_NUMBER}.patch"
-              MANIFEST="dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-delta.json"
-              if python3 fix/ci/make_delta.py "$OLD" "$NEW" "$PATCH"; then
-                python3 - "$OLD" "$NEW" "$PATCH" "$PREV_RUN" "$GITHUB_RUN_NUMBER" > "$MANIFEST" <<'PY'
-          import hashlib, json, os, sys
-          old, new, patch, base_run, target_run = sys.argv[1:6]
-          sha = lambda p: hashlib.sha256(open(p, "rb").read()).hexdigest()
-          print(json.dumps({
-              "format": "SMFXDLT1",
-              "base_run": int(base_run), "base_sha256": sha(old), "base_size": os.path.getsize(old),
-              "target_run": int(target_run), "target_sha256": sha(new), "target_size": os.path.getsize(new),
-              "patch": os.path.basename(patch), "patch_sha256": sha(patch), "patch_size": os.path.getsize(patch),
-          }, indent=1))
-          PY
-                cat "$MANIFEST"
-                EXTRA=("$PATCH" "$MANIFEST")
-                echo "Delta $PREV -> $TAG: $(stat -c %s "$PATCH") bytes (full APK $(stat -c %s "$NEW"))"
-              else
-                echo "::warning::could not make a delta from $PREV; full APK only"
-              fi
-            else
-              echo "::warning::could not download $PREV's APK; full APK only"
-            fi
-          fi
+          # Delta updates: a patch from each of the last 5 releases (the app picks the one whose base
+          # sha256 is the APK it has installed), each replayed in CI with the Python applier and with
+          # the app's own Kotlin applier before anything is published; plus the .dm baseline profile.
+          mkdir -p deltas
+          python3 fix/ci/publish_deltas.py "$NEW" "$GITHUB_RUN_NUMBER" deltas delta-check.jar
+          EXTRA=(deltas/*)
+          ls -l deltas
           gh release create "$TAG" "$NEW" "${EXTRA[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "SimpMusic Fix ${GITHUB_RUN_NUMBER}" --notes-file notes.md --latest

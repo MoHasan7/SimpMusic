@@ -314,6 +314,8 @@ internal fun IslandContent(
     calibrating: Boolean,
     scope: CoroutineScope,
     cover: (RectF) -> Unit,
+    /** True right after a drop: the pill lands where it was dropped (or snapped) without a spring. */
+    justDropped: () -> Boolean = { false },
     onTap: () -> Unit,
     onCollapse: () -> Unit,
     onOpenApp: () -> Unit,
@@ -423,8 +425,8 @@ internal fun IslandContent(
     val bottom = remember { Animatable(target.bottom) }
     LaunchedEffect(targetKey) {
         IslandLog.verbose("target", "shape -> $targetKey (expanded=$expanded, text=${pillText?.mode}, calibrating=$calibrating, dragging=$dragging)")
-        if (dragging) {
-            // Follows the finger exactly.
+        if (dragging || (!expanded && justDropped())) {
+            // Follows the finger exactly; after a drop it stays exactly where it was put.
             cover(target)
             left.snapTo(target.left)
             top.snapTo(target.top)

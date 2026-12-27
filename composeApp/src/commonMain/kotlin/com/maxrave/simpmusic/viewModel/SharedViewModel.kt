@@ -1847,8 +1847,10 @@ class SharedViewModel(
                         val sizeLine =
                             when {
                                 release.delta != null ->
-                                    "**Update size: ${mb(release.delta.patchSize)}** (only the changes; the full app is ${mb(release.apkSize)})"
-                                release.apkSize > 0 -> "**Update size: ${mb(release.apkSize)}**"
+                                    "**Update size: ${mb(release.delta.patchSize)}** (only the changes since your fix-${release.delta.baseRun}; the full app is ${mb(release.apkSize)})"
+                                release.apkSize > 0 ->
+                                    "**Update size: ${mb(release.apkSize)}**" +
+                                        (release.fullReason?.let { "\n\n$it" } ?: "")
                                 else -> ""
                             }
                         showedUpdateDialog = true

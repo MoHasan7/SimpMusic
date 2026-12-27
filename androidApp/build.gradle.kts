@@ -151,6 +151,11 @@ android {
         // (extractNativeLibs=false), so the installer maps them in place instead of unpacking
         // ~34 MB of .so files on every update.
         jniLibs.useLegacyPackaging = false
+        // SimpMusic Fix: with -Pfix.storedDex=true (set by CI once the installed app's updater
+        // understands byte-level patches), dex files are stored uncompressed too, so a patch can
+        // diff them byte for byte (a few MB instead of the whole compressed dex) and the installer
+        // does not have to unpack them.
+        if (project.findProperty("fix.storedDex") == "true") dex.useLegacyPackaging = false
         // SimpMusic Fix: rive-android and ffmpeg-kit both ship the NDK's libc++_shared.so.
         jniLibs.pickFirsts += "lib/**/libc++_shared.so"
         jniLibs.excludes +=

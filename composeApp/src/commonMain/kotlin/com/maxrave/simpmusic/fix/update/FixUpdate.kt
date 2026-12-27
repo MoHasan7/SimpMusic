@@ -49,12 +49,19 @@ data class FixRelease(
     val pageUrl: String,
     /** A delta patch from exactly the installed APK, when the release has one that fits. */
     val delta: FixDelta? = null,
+    /** Why the full APK is downloaded (no patch fits this phone), in one line for the dialog. */
+    val fullReason: String? = null,
+    /** The dex-metadata (.dm, baseline profile) file attached to the release, if any. */
+    val dmUrl: String? = null,
+    val dmSha256: String? = null,
 ) {
     /** What the phone actually downloads. */
     val downloadSize: Long get() = delta?.patchSize ?: apkSize
 }
 
 data class FixDelta(
+    /** The release the patch was made from (= the build installed on this phone). */
+    val baseRun: Int,
     val patchUrl: String,
     val patchSize: Long,
     val patchSha256: String,
@@ -71,6 +78,12 @@ sealed interface FixDownloadState {
         val total: Long,
     ) : FixDownloadState
 
+    /** Handed to Android's installer; [stage] says what is happening, in a few words. */
+    data class Installing(
+        val release: FixRelease,
+        val stage: String,
+    ) : FixDownloadState
+
     data class Failed(
         val release: FixRelease,
         val message: String,
@@ -85,10 +98,14 @@ interface FixUpdater {
     /** The fork's latest release, or null when it has no APK attached. */
     suspend fun latestRelease(): Result<FixRelease?>
 
-    /** Downloads the APK (reporting bytes, total) and opens Android's installer on it. */
+    /**
+     * Downloads the patch or APK (reporting bytes, total), then installs it: a PackageInstaller
+     * session first (reporting [onStage]), the system installer screen as the fallback.
+     */
     suspend fun downloadAndInstall(
         release: FixRelease,
         onProgress: (Long, Long) -> Unit,
+        onStage: (String) -> Unit,
     ): Result<Unit>
 }
 
@@ -130,16 +147,20 @@ object FixUpdate {
             scope.launch {
                 var last = -1L
                 val result =
-                    u.downloadAndInstall(release) { bytes, total ->
-                        // About every 256 KB is plenty for a progress bar.
-                        if (bytes < last || bytes - last >= 256 * 1024 || bytes == total) {
-                            last = bytes
-                            _state.value = FixDownloadState.Downloading(release, bytes, total)
-                        }
-                    }
+                    u.downloadAndInstall(
+                        release,
+                        onProgress = { bytes, total ->
+                            // About every 256 KB is plenty for a progress bar.
+                            if (bytes < last || bytes - last >= 256 * 1024 || bytes == total) {
+                                last = bytes
+                                _state.value = FixDownloadState.Downloading(release, bytes, total)
+                            }
+                        },
+                        onStage = { stage -> _state.value = FixDownloadState.Installing(release, stage) },
+                    )
                 result
                     .onSuccess {
-                        Logger.i(UPDATE_TAG, "download finished, system installer opened for fix-${release.runNumber}")
+                        Logger.i(UPDATE_TAG, "update to fix-${release.runNumber} handed to Android")
                         _state.value = FixDownloadState.Idle
                     }.onFailure {
                         if (it is kotlinx.coroutines.CancellationException) {
@@ -202,7 +223,32 @@ fun FixUpdateProgressDialog() {
                             Text(formatMb(s.bytes), style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp))
                         }
                         Text(
-                            "Android will ask you to confirm the update when it's done. Your sign-ins and library stay.",
+                            "Then it installs here; Android may ask you to confirm once. Your sign-ins and library stay.",
+                            style = typo().bodySmall,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    }
+                },
+            )
+        }
+
+        is FixDownloadState.Installing -> {
+            AlertDialog(
+                properties = DialogProperties(dismissOnBackPress = false, dismissOnClickOutside = false),
+                onDismissRequest = {},
+                confirmButton = {},
+                dismissButton = {
+                    TextButton(onClick = { FixUpdate.cancel() }) {
+                        Text("Hide", style = typo().bodySmall)
+                    }
+                },
+                title = { Text("Installing ${s.release.name}…", style = typo().labelSmall) },
+                text = {
+                    Column {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(s.stage, style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp))
+                        Text(
+                            "The app closes by itself when Android swaps in the new version. Your sign-ins and library stay.",
                             style = typo().bodySmall,
                             modifier = Modifier.padding(top = 8.dp),
                         )

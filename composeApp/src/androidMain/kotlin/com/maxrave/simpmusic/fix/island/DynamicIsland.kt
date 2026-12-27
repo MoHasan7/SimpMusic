@@ -478,12 +478,14 @@ internal class IslandGeometry(
     val aboveStatusBar: Boolean,
     /** Where the user dragged the pill. */
     val offset: IslandOffset = IslandOffset(),
+    /** The navigation bar's height at the bottom (px), which the card stays above. */
+    val navBar: Int = 0,
 ) {
     fun dp(v: Float): Float = v * density
 
     /** The same geometry with the pill moved to [o]; nothing is measured again. */
     fun withOffset(o: IslandOffset): IslandGeometry =
-        if (o == offset) this else IslandGeometry(screenWidth, screenHeight, density, statusBar, hole, position, cal, aboveStatusBar, o)
+        if (o == offset) this else IslandGeometry(screenWidth, screenHeight, density, statusBar, hole, position, cal, aboveStatusBar, o, navBar)
 
     /** The pill's height. */
     val pillH: Float =
@@ -568,18 +570,28 @@ internal class IslandGeometry(
         return pillAt(w, h)
     }
 
-    /** The card: centred on the screen with equal margins, just below the status bar / pill. */
+    /**
+     * The card: centred on the screen with exactly [CARD_MARGIN_DP] on both sides (at most 420dp
+     * wide), just below the pill (wherever it was dragged), and kept inside the screen: never above
+     * the status bar, never closer than [CARD_MARGIN_DP] to the bottom or the navigation bar.
+     */
     fun expanded(): RectF {
-        val w = min(screenWidth - dp(24f), dp(420f))
-        val left = (screenWidth - w) / 2
-        val pillBottom = pillAt(fixedW).bottom.coerceAtMost(screenHeight * 0.4f)
-        val top = if (aboveStatusBar) max(statusBar.toFloat(), pillBottom) + dp(6f) else statusBar + dp(6f)
-        return RectF(left, top, left + w, top + dp(CARD_H_DP))
+        val margin = dp(CARD_MARGIN_DP)
+        val w = min(screenWidth - 2 * margin, dp(420f))
+        val left = ((screenWidth - w) / 2f).roundToInt().toFloat()
+        val right = screenWidth - left
+        val h = dp(CARD_H_DP)
+        val pillBottom = pillAt(fixedW).bottom
+        val wantTop = if (aboveStatusBar) max(statusBar.toFloat(), pillBottom) + dp(6f) else max(statusBar.toFloat(), pillBottom) + dp(6f)
+        val maxTop = screenHeight - navBar - margin - h
+        val top = wantTop.coerceAtMost(maxTop).coerceAtLeast(statusBar.toFloat())
+        return RectF(left, top, right, top + h)
     }
 
     companion object {
         const val RIM_DP = 4f
         const val CARD_H_DP = 188f
+        const val CARD_MARGIN_DP = 12f
 
         fun measure(
             context: Context,
@@ -599,6 +611,16 @@ internal class IslandGeometry(
                 }
             val sw = bounds.width()
             val statusBar = statusBarHeight(context, wm, density)
+            val navBar =
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    runCatching {
+                        wm.currentWindowMetrics.windowInsets
+                            .getInsetsIgnoringVisibility(android.view.WindowInsets.Type.navigationBars())
+                            .bottom
+                    }.getOrDefault(0)
+                } else {
+                    0
+                }
             val raw = detectHole(context, sw, statusBar, density)
             val hole =
                 raw?.let {
@@ -618,10 +640,10 @@ internal class IslandGeometry(
                     ISLAND_POSITION_BELOW -> IslandPos.BELOW
                     else -> auto
                 }
-            val g = IslandGeometry(sw, bounds.height(), density, statusBar, hole, position, cal, aboveStatusBar, offset)
+            val g = IslandGeometry(sw, bounds.height(), density, statusBar, hole, position, cal, aboveStatusBar, offset, navBar)
             IslandLog.event(
                 "geometry",
-                "geometry: screen ${sw}x${bounds.height()}px, density $density, status bar ${statusBar}px, " +
+                "geometry: screen ${sw}x${bounds.height()}px, density $density, status bar ${statusBar}px, nav bar ${navBar}px, " +
                     "hole ${raw?.let { "(${it.cx.toInt()},${it.cy.toInt()}) r=${it.r.toInt()} from ${it.source}" } ?: "none"}, " +
                     "calibration $cal, position $position (setting ${positionSetting ?: "auto"}), pill h=${g.pillH.toInt()}px top=${g.pillTop.toInt()}px, offset $offset, " +
                     "host ${if (aboveStatusBar) "accessibility" else "overlay"}",
@@ -810,8 +832,11 @@ internal class IslandHost(
     private var shows = 0
     private var lastTarget: RectF? = null
 
-    private fun padded(rect: RectF): Rect {
-        val m = (6 * geometry.value.density).toInt()
+    private fun padded(
+        rect: RectF,
+        marginDp: Float = 6f,
+    ): Rect {
+        val m = (marginDp * geometry.value.density).toInt()
         return Rect(
             (rect.left.toInt() - m).coerceAtLeast(0),
             (rect.top.toInt() - m).coerceAtLeast(0),
@@ -846,6 +871,10 @@ internal class IslandHost(
      * spring that settles, never makes Android re-lay the window out twice in a row. The target
      * shape never depends on the window rect, so this cannot feed back into itself.
      */
+    /** The window is the card's (grown for it); [collapseStart] = when the pill was asked for again. */
+    private var cardWindow = false
+    private var collapseStart = 0L
+
     fun cover(rect: RectF) {
         lastTarget = RectF(rect)
         val want = padded(rect)
@@ -858,16 +887,44 @@ internal class IslandHost(
             return
         }
         val cur = windowRect.value
+        if (expanded.value) {
+            // The card, or a morph to/from it: one window that holds the pill, the card and room for
+            // the spring's overshoot and the border, grown once and never shrunk or moved while the
+            // card shows. It settles only after the collapse animation has ended (the content asks
+            // for the final pill shape then, with expanded already false).
+            val roomy = padded(rect, CARD_ROOM_DP)
+            if (cur.isEmpty || !cur.contains(roomy)) {
+                val grown = if (cur.isEmpty) Rect(roomy) else Rect(cur).apply { union(roomy) }
+                grown.left = grown.left.coerceAtLeast(0)
+                grown.top = grown.top.coerceAtLeast(0)
+                grown.right = grown.right.coerceAtMost(geometry.value.screenWidth)
+                applyWindow(grown, "card")
+            }
+            cardWindow = true
+            collapseStart = 0L
+            return
+        }
         if (cur.isEmpty || !cur.contains(want)) {
             val grown = if (cur.isEmpty) Rect(want) else Rect(cur).apply { union(want) }
             applyWindow(grown, "grow")
         }
         if (windowRect.value != want) {
+            // After the card: not before the collapse animation has surely ended.
+            var wait = SHRINK_SETTLE_MS
+            if (cardWindow) {
+                val now = SystemClock.elapsedRealtime()
+                if (collapseStart == 0L) collapseStart = now
+                wait = max(wait, COLLAPSE_MS - (now - collapseStart))
+            }
             pendingShrink =
                 Runnable {
                     pendingShrink = null
-                    if (root != null && !dragging.value) applyWindow(want, "settle")
-                }.also { mainHandler.postDelayed(it, SHRINK_SETTLE_MS) }
+                    if (root != null && !dragging.value && !expanded.value) {
+                        cardWindow = false
+                        collapseStart = 0L
+                        applyWindow(want, "settle")
+                    }
+                }.also { mainHandler.postDelayed(it, wait) }
         }
     }
 
@@ -881,7 +938,7 @@ internal class IslandHost(
         val loc = IntArray(2)
         f.getLocationOnScreen(loc)
         val got = IntOffset(loc[0], loc[1])
-        if (got != origin.value) origin.value = got
+        syncContent(got)
         val asked = windowRect.value
         val sized = f.width == params.width && f.height == params.height
         val dx = loc[0] - asked.left
@@ -918,6 +975,32 @@ internal class IslandHost(
                 }
                 reveal("placement checked")
             }.also { mainHandler.postDelayed(it, PLACEMENT_RECHECK_MS) }
+    }
+
+    /** The content layer: screen-sized, shifted by the window's real position. */
+    private var content: ComposeView? = null
+    private var lastPlaceLog: String? = null
+
+    /**
+     * The island draws in screen coordinates on a screen-sized layer, and the layer is shifted by
+     * where the window really is, read back with getLocationOnScreen in the same layout/draw pass
+     * that shows the window's new size and position. So a window that grows, settles or is moved
+     * by the system never shows the content one frame off (the card jumping or being cut off).
+     */
+    private fun syncContent(got: IntOffset) {
+        val c = content
+        if (c != null && (c.translationX != -got.x.toFloat() || c.translationY != -got.y.toFloat())) {
+            c.translationX = -got.x.toFloat()
+            c.translationY = -got.y.toFloat()
+        }
+        if (got != origin.value) origin.value = got
+        val f = root ?: return
+        val asked = windowRect.value
+        val line = "requested ${asked.toShortString()} vs actual [${got.x},${got.y}][${got.x + f.width},${got.y + f.height}]"
+        if (line != lastPlaceLog) {
+            lastPlaceLog = line
+            IslandLog.verbose("place", line)
+        }
     }
 
     private fun reveal(why: String) {
@@ -995,7 +1078,41 @@ internal class IslandHost(
     }
 
     /** Settings, calibration or the saved position changed: the same window takes them. */
-    fun update(l: IslandLook) {
+    /** The offset just chosen by a drop, until the saved settings echo it back (all three keys). */
+    private var committedOffset: IslandOffset? = null
+    private var committedAt = 0L
+
+    private fun sameOffset(
+        a: IslandOffset,
+        b: IslandOffset,
+    ): Boolean {
+        val px = 1f / geometry.value.density
+        return a.centred == b.centred && abs(a.dx - b.dx) <= px && abs(a.dy - b.dy) <= px
+    }
+
+    fun update(incoming: IslandLook) {
+        var l = incoming
+        // One source of truth for the position: while dragging, the finger; after a drop, the
+        // offset chosen then. The settings store saves x, y and anchor one after another, so it
+        // re-emits half-saved offsets (new x with the old y) for a few ms; those are ignored until
+        // it reports the chosen one (within 1 px), or for at most 3 s.
+        if (dragging.value) {
+            l = l.copy(offset = geometry.value.offset)
+        } else {
+            committedOffset?.let { c ->
+                when {
+                    sameOffset(l.offset, c) -> {
+                        committedOffset = null
+                        l = l.copy(offset = c)
+                    }
+                    SystemClock.elapsedRealtime() - committedAt < COMMIT_ECHO_MS -> {
+                        IslandLog.verbose("echo", "ignored saved offset ${l.offset} while ${c} is being saved")
+                        l = l.copy(offset = c)
+                    }
+                    else -> committedOffset = null
+                }
+            }
+        }
         val old = look.value
         if (l == old) return
         look.value = l
@@ -1043,9 +1160,12 @@ internal class IslandHost(
                     }
                 }
             }
+        committedOffset = chosen
+        committedAt = SystemClock.elapsedRealtime()
         geometry.value = g.withOffset(chosen)
         dragging.value = false
         look.value = look.value.copy(offset = chosen)
+        IslandLog.verbose("drop", "dropped: offset $chosen, shape ${geometry.value.let { if (it.aroundHole) it.resting() else it.compact(0f) }.toShortString()}")
         onOffsetChosen(chosen)
     }
 
@@ -1066,7 +1186,8 @@ internal class IslandHost(
                     IslandContent(
                         handler = playerHandler,
                         geometry = geometry.value,
-                        origin = origin.value,
+                        // Screen coordinates: the layer itself is shifted by the window's position.
+                        origin = IntOffset(0, 0),
                         expanded = expanded.value,
                         hidden = hidden.value,
                         leaving = leaving.value,
@@ -1077,7 +1198,21 @@ internal class IslandHost(
                         calibrating = l.calibrating,
                         scope = scope,
                         cover = ::cover,
-                        onTap = { if (!look.value.calibrating && !dragging.value) expanded.value = !expanded.value },
+                        justDropped = { SystemClock.elapsedRealtime() - committedAt < DROP_INSTANT_MS },
+                        onTap = {
+                            if (!look.value.calibrating && !dragging.value) {
+                                expanded.value = !expanded.value
+                                if (expanded.value) {
+                                    val g = geometry.value
+                                    val c = g.expanded()
+                                    IslandLog.event(
+                                        "card",
+                                        "card l=${c.left.roundToInt()} r=${c.right.roundToInt()} t=${c.top.roundToInt()} b=${c.bottom.roundToInt()} " +
+                                            "(screen ${g.screenWidth}x${g.screenHeight}, margins ${c.left.roundToInt()}/${(g.screenWidth - c.right).roundToInt()} px, nav bar ${g.navBar}px)",
+                                    )
+                                }
+                            }
+                        },
                         onCollapse = { expanded.value = false },
                         onOpenApp = {
                             expanded.value = false
@@ -1166,6 +1301,7 @@ internal class IslandHost(
                     super.onConfigurationChanged(newConfig)
                     val l = look.value
                     geometry.value = IslandGeometry.measure(context, l.position, l.cal, aboveStatusBar, l.offset)
+                    content?.layoutParams = FrameLayout.LayoutParams(geometry.value.screenWidth, geometry.value.screenHeight)
                     updateHidden("configuration changed")
                 }
             }
@@ -1178,7 +1314,16 @@ internal class IslandHost(
         }
         frame.setViewTreeLifecycleOwner(this)
         frame.setViewTreeSavedStateRegistryOwner(this)
-        frame.addView(compose)
+        // Screen-sized, shifted by the window's real top-left (syncContent); the window clips it.
+        frame.addView(compose, FrameLayout.LayoutParams(geometry.value.screenWidth, geometry.value.screenHeight))
+        content = compose
+        // A window moved without a new size gets no layout pass: read its position before each draw too.
+        frame.viewTreeObserver.addOnPreDrawListener {
+            val loc = IntArray(2)
+            frame.getLocationOnScreen(loc)
+            syncContent(IntOffset(loc[0], loc[1]))
+            true
+        }
         // Invisible until the first layout lands where it was asked (see checkPlacement).
         frame.alpha = 0f
         root = frame
@@ -1186,6 +1331,8 @@ internal class IslandHost(
         val r = padded(geometry.value.resting())
         windowRect.value = r
         origin.value = IntOffset(r.left, r.top)
+        compose.translationX = -r.left.toFloat()
+        compose.translationY = -r.top.toFloat()
         setParams(r)
         statusBarVisible = readStatusBarVisible() ?: true
         windowManager.addView(frame, params)
@@ -1217,5 +1364,13 @@ internal class IslandHost(
         const val REVEAL_TIMEOUT_MS = 600L
         const val MAX_CORRECTIONS = 4
         const val SNAP_DP = 22f
+        const val COMMIT_ECHO_MS = 3_000L
+        const val DROP_INSTANT_MS = 400L
+
+        /** The card's collapse spring is over well within this. */
+        const val COLLAPSE_MS = 1_100L
+
+        /** Room around the card for the spring's overshoot and the border. */
+        const val CARD_ROOM_DP = 16f
     }
 }
