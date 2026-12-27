@@ -1209,6 +1209,14 @@ fun App(
 
                 com.maxrave.simpmusic.fix.update.FixUpdateProgressDialog()
 
+                // SimpMusic Fix: "Pick the song to save" asked for from the island (its "More options…").
+                com.maxrave.simpmusic.fix.recognize.RecognizedPickerHost(
+                    onSearch = { query ->
+                        com.maxrave.simpmusic.fix.recognize.StreamRecognition.pendingSearch.value = query
+                        navController.navigate(SearchDestination) { launchSingleTop = true }
+                    },
+                )
+
                 if (showNotificationPermissionDialog || showDesktopNotificationPermissionDialog) {
                     var doNotShowAgain by remember { mutableStateOf(false) }
                     val dismissPermissionDialog = {

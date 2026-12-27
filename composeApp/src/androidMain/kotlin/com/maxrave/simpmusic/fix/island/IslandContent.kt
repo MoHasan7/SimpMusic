@@ -123,6 +123,7 @@ import com.maxrave.simpmusic.ui.icon.FavoriteBorder
 import com.maxrave.simpmusic.ui.icon.OpenInNew
 import com.maxrave.simpmusic.ui.icon.Close
 import com.maxrave.simpmusic.ui.icon.MusicNote
+import com.maxrave.simpmusic.ui.icon.KeyboardArrowDown
 import com.maxrave.simpmusic.ui.icon.Settings
 import kotlin.math.max
 
@@ -1120,77 +1121,159 @@ private fun ExpandedCard(
             }
         }
         if (menuOpen) {
-            // A tap anywhere else on the card closes the menu.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) { detectTapGestures(onTap = { menuOpen = false }) },
-            )
-            Column(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 50.dp, end = 12.dp)
-                    .width(196.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(Color(0xF2232325))
-                    .border(0.6.dp, Color.White.copy(alpha = 0.12f), RoundedCornerShape(16.dp))
-                    .padding(vertical = 4.dp),
-            ) {
-                if (onIdentify != null) {
-                    CardMenuItem(SimpIcons.MusicNote, com.maxrave.simpmusic.fix.recognize.FixText.identify) {
-                        menuOpen = false
-                        onIdentify()
-                    }
-                }
-                if (streamSong != null) {
-                    StreamSongLikeItem(streamSong, onDone = { menuOpen = false })
-                }
-                CardMenuItem(SimpIcons.Close, "Hide island") {
+            // SimpMusic Fix (fix-32): the menu covers the card and is laid out to fit it (rows share
+            // the card's height, max 44 dp each, 8 dp apart), so no item can fall outside the card
+            // (fix-31's list started 50 dp down and its last rows were cut off). The card itself
+            // is already kept on screen by the island's placement, so the menu is too.
+            CardMenu(
+                streamSong = streamSong,
+                onClose = { menuOpen = false },
+                onIdentify =
+                    onIdentify?.let { f ->
+                        {
+                            menuOpen = false
+                            f()
+                        }
+                    },
+                onHide = {
                     menuOpen = false
                     onHide()
-                }
-                CardMenuItem(SimpIcons.OpenInNew, "Open app") {
+                },
+                onOpenApp = {
                     menuOpen = false
                     onOpenApp()
-                }
-                CardMenuItem(SimpIcons.Settings, "Island settings") {
+                },
+                onOpenSettings = {
                     menuOpen = false
                     onOpenSettings()
+                },
+                onMoreOptions = { q ->
+                    menuOpen = false
+                    com.maxrave.simpmusic.fix.recognize.RecognizedPicker
+                        .open(q)
+                    onOpenApp()
+                },
+            )
+        }
+    }
+}
+
+private class MenuTile(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val label: String,
+    val onClick: () -> Unit,
+)
+
+@Composable
+private fun CardMenu(
+    streamSong: com.maxrave.simpmusic.fix.recognize.RecognizedQuery?,
+    onClose: () -> Unit,
+    onIdentify: (() -> Unit)?,
+    onHide: () -> Unit,
+    onOpenApp: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onMoreOptions: (com.maxrave.simpmusic.fix.recognize.RecognizedQuery) -> Unit,
+) {
+    val text = com.maxrave.simpmusic.fix.recognize.FixText
+    val tiles =
+        listOfNotNull(
+            onIdentify?.let { MenuTile(SimpIcons.MusicNote, text.identify, it) },
+            MenuTile(SimpIcons.Close, text.hideIsland, onHide),
+            MenuTile(SimpIcons.OpenInNew, text.openApp, onOpenApp),
+            MenuTile(SimpIcons.Settings, text.islandSettings, onOpenSettings),
+        )
+    val tileRows = tiles.chunked(2)
+    Box(Modifier.fillMaxSize().clip(RoundedCornerShape(28.dp))) {
+        // A tap on the menu's empty space closes it.
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xF2161618))
+                .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) },
+        )
+        BoxWithConstraints(Modifier.fillMaxSize().padding(12.dp)) {
+            val gap = 8.dp
+            val rows = 1 + tileRows.size
+            val rowH = minOf(44.dp, (maxHeight - gap * (rows - 1)) / rows)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(gap)) {
+                Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        if (streamSong != null) {
+                            StreamSongLikeItem(streamSong, rowH, onDone = onClose, onMoreOptions = onMoreOptions)
+                        } else {
+                            Box(Modifier.fillMaxSize().padding(horizontal = 6.dp), contentAlignment = Alignment.CenterStart) {
+                                Text("SimpMusic Fix", color = Color.White.copy(alpha = 0.5f), fontSize = 13.sp, maxLines = 1)
+                            }
+                        }
+                    }
+                    MenuSurface(Modifier.size(rowH), onClick = onClose) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(SimpIcons.KeyboardArrowDown, contentDescription = text.close, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(20.dp))
+                        }
+                    }
+                }
+                tileRows.forEach { row ->
+                    Row(Modifier.fillMaxWidth().height(rowH), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        row.forEach { t -> CardMenuItem(t.icon, t.label, Modifier.weight(1f).fillMaxHeight(), t.onClick) }
+                        if (row.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
         }
     }
 }
 
+@Composable
+private fun MenuSurface(
+    modifier: Modifier,
+    onClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    // Menu rows keep their tap handler current (pointerInput(Unit) would keep the first one).
+    val click by rememberUpdatedState(onClick)
+    Box(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.08f))
+            .pointerInput(Unit) { detectTapGestures(onTap = { click() }) },
+    ) { content() }
+}
+
 /**
- * "Like current song" for the song identified in a live: matched to its original track on YouTube
- * Music and liked in Liked songs (never the stream). A weak match is shown in the row first (cover +
- * title) and liked on a second tap. The island is an overlay, so no dialog: everything stays in the menu.
+ * "Like current song" for the song identified in a live - the same StreamTrack the card shows
+ * (StreamRecognition.states[videoId].current, passed down as [query]); it never identifies again.
+ * The song is matched to its original track on YouTube Music and liked in Liked songs (never the
+ * stream). No confident match: the top candidate is shown in the row (tap = like it) with
+ * "More options…" (the full picker, in the app). Only a failed search shows a message, with its reason.
  */
 @Composable
 private fun StreamSongLikeItem(
     query: com.maxrave.simpmusic.fix.recognize.RecognizedQuery,
+    rowH: androidx.compose.ui.unit.Dp,
     onDone: () -> Unit,
+    onMoreOptions: (com.maxrave.simpmusic.fix.recognize.RecognizedQuery) -> Unit,
 ) {
     val save = com.maxrave.simpmusic.fix.recognize.RecognizedSave
     val text = com.maxrave.simpmusic.fix.recognize.FixText
     val scope = rememberCoroutineScope()
-    // The menu rows read their tap handler once; keep it on the song identified now.
     val current by rememberUpdatedState(query)
     val cache by save.cache.collectAsState()
     val match = save.cachedIn(cache, query)
-    LaunchedEffect(query.nameKey, query.shazamKey) { if (save.cached(query) == null) save.resolve(query) }
+    LaunchedEffect(query.nameKey, query.shazamKey) { if (save.cached(query) == null) save.lookup(query) }
     val liked by remember(match?.videoId) {
         match?.let { save.likedFlow(it.videoId) } ?: kotlinx.coroutines.flow.flowOf(false)
     }.collectAsState(false)
-    var pending by remember(query.nameKey) { mutableStateOf<com.maxrave.simpmusic.fix.recognize.SavedMatch?>(null) }
+    var pending by remember(query.nameKey) { mutableStateOf<com.maxrave.simpmusic.fix.recognize.MatchLookup?>(null) }
     var note by remember(query.nameKey) { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
 
-    fun likeIt(m: com.maxrave.simpmusic.fix.recognize.SavedMatch) {
+    fun likeIt(
+        m: com.maxrave.simpmusic.fix.recognize.SavedMatch,
+        picked: Boolean,
+    ) {
         scope.launch {
-            val now = !save.isLiked(m.videoId)
-            Logger.i(ISLAND_TAG, "${if (now) "like" else "unlike"} current stream song from the island -> ${m.videoId}")
+            val now = if (picked) true else !save.isLiked(m.videoId)
+            Logger.i(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_TAG, "island: ${if (now) "like" else "unlike"} ${current.label} -> ${m.videoId} \"${m.track.title}\" - ${m.artistText}")
             note = if (save.setLiked(m, now)) (if (now) text.likedShort(m.track.title) else text.unlikedShort(m.track.title)) else text.saveFailed
             delay(1_400)
             note = null
@@ -1199,52 +1282,98 @@ private fun StreamSongLikeItem(
     }
 
     val p = pending
-    if (p != null) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .pointerInput(p.videoId) {
-                    detectTapGestures(onTap = {
-                        save.confirm(current, p)
-                        pending = null
-                        likeIt(p)
-                    })
-                }.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            AsyncImage(
-                model = p.cover,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.size(32.dp).clip(RoundedCornerShape(6.dp)),
-            )
-            Spacer(Modifier.width(10.dp))
-            Column(Modifier.weight(1f)) {
-                Text(p.track.title, color = Color.White, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(text.tapAgainToLike, color = Color.White.copy(alpha = 0.6f), fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-        return
-    }
-    CardMenuItem(
-        if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
-        note ?: if (busy) text.matching else if (liked) text.unlikeCurrentSong else text.likeCurrentSong,
-    ) {
-        if (busy || note != null) return@CardMenuItem
-        scope.launch {
-            busy = true
-            val m = save.resolve(current)
-            busy = false
-            when {
-                m == null -> {
-                    note = text.noYtMatch
-                    delay(1_600)
-                    note = null
+    val n = note
+    when {
+        n != null ->
+            MenuSurface(Modifier.fillMaxSize(), onClick = {}) {
+                Box(Modifier.fillMaxSize().padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    Text(n, color = Color.White, fontSize = 12.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 15.sp)
                 }
-                m.needsConfirm -> pending = m
-                else -> likeIt(m)
+            }
+        p != null -> {
+            val top = p.candidates.firstOrNull()
+            Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MenuSurface(
+                    Modifier.weight(1f).fillMaxHeight(),
+                    onClick = {
+                        if (top == null) {
+                            onMoreOptions(current)
+                        } else {
+                            save.confirm(current, top.match)
+                            pending = null
+                            likeIt(top.match, picked = true)
+                        }
+                    },
+                ) {
+                    Row(Modifier.fillMaxSize().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (top != null) {
+                            AsyncImage(
+                                model = top.match.cover,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.size((rowH - 12.dp).coerceAtLeast(20.dp)).clip(RoundedCornerShape(6.dp)),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    top.match.track.title + " · " + com.maxrave.simpmusic.fix.recognize.kindLabel(top),
+                                    color = Color.White,
+                                    fontSize = 12.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "${top.artistText} · ${text.tapToLike}",
+                                    color = Color.White.copy(alpha = 0.6f),
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        } else {
+                            Text(text.noCloseMatch, color = Color.White.copy(alpha = 0.8f), fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+                MenuSurface(Modifier.fillMaxHeight(), onClick = { onMoreOptions(current) }) {
+                    Box(Modifier.fillMaxHeight().padding(horizontal = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(text.moreOptions, color = Color.White, fontSize = 12.5.sp, maxLines = 1)
+                    }
+                }
             }
         }
+        else ->
+            CardMenuItem(
+                if (liked) SimpIcons.Favorite else SimpIcons.FavoriteBorder,
+                if (busy) text.matching else if (liked) text.unlikeCurrentSong else text.likeCurrentSong,
+                Modifier.fillMaxSize(),
+            ) {
+                if (busy) return@CardMenuItem
+                val q = current
+                Logger.i(
+                    com.maxrave.simpmusic.fix.recognize.RECOGNIZE_TAG,
+                    "island Like current song: using the identified song ${q.label} (key ${q.key ?: "-"}, live=${q.live})",
+                )
+                scope.launch {
+                    busy = true
+                    val l = save.cached(q)?.let { com.maxrave.simpmusic.fix.recognize.MatchLookup(it, emptyList(), null) } ?: save.lookup(q)
+                    busy = false
+                    val m = l.match
+                    when {
+                        m != null -> likeIt(m, picked = false)
+                        l.failure != null -> {
+                            Logger.i(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_TAG, "island like: search failed for ${q.label}: ${l.failure}")
+                            note = text.networkFailed(l.failure.take(80))
+                            delay(2_600)
+                            note = null
+                        }
+                        else -> {
+                            Logger.i(com.maxrave.simpmusic.fix.recognize.RECOGNIZE_TAG, "island like: no confident match for ${q.label}, showing top of ${l.candidates.size} candidates")
+                            pending = l
+                        }
+                    }
+                }
+            }
     }
 }
 
@@ -1252,19 +1381,18 @@ private fun StreamSongLikeItem(
 private fun CardMenuItem(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    modifier: Modifier,
     onClick: () -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .height(40.dp)
-            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) }
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(12.dp))
-        Text(label, color = Color.White, fontSize = 14.sp, maxLines = 1)
+    MenuSurface(modifier, onClick = onClick) {
+        Row(
+            Modifier.fillMaxSize().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.9f), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(label, color = Color.White, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 

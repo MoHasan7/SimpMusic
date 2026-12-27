@@ -126,6 +126,13 @@ jobs:
             fix/ci/IslandMathCheck.kt -include-runtime -d island-check.jar
           java -jar island-check.jar
 
+      - name: Check the recognized-song matcher (fixed cases + a real YouTube Music search)
+        run: |
+          python3 fix/ci/ytm_probe.py ytm.tsv || { echo "::warning::YouTube Music probe failed; live check skipped"; : > ytm.tsv; }
+          kc/kotlinc/bin/kotlinc composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/recognize/RecognizedMatch.kt \
+            fix/ci/RecognizeMatchCheck.kt -include-runtime -d match-check.jar
+          java -jar match-check.jar ytm.tsv
+
       - name: Build
         run: |
           ./gradlew exportLibraryDefinitions

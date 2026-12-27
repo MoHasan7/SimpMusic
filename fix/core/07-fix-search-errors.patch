@@ -1,0 +1,129 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/parser/search/SongResultParser.kt b/data/src/commonMain/kotlin/com/maxrave/data/parser/search/SongResultParser.kt
+index 83321e3..c2cac9f 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/parser/search/SongResultParser.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/parser/search/SongResultParser.kt
+@@ -30,7 +30,8 @@ import com.maxrave.kotlinytmusicscraper.pages.SearchResult
+ internal fun parseSearchSong(result: SearchResult): ArrayList<SongsResult> {
+     val songsResult: ArrayList<SongsResult> = arrayListOf()
+     result.items.forEach {
+-        val song = it as SongItem
++        // SimpMusic Fix: skip rows that are not songs instead of failing the whole search.
++        val song = it as? SongItem ?: return@forEach
+         songsResult.add(
+             SongsResult(
+                 album =
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/parser/search/VideoResultParser.kt b/data/src/commonMain/kotlin/com/maxrave/data/parser/search/VideoResultParser.kt
+index 7ce552e..b2e2ae1 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/parser/search/VideoResultParser.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/parser/search/VideoResultParser.kt
+@@ -30,7 +30,8 @@ import com.maxrave.kotlinytmusicscraper.pages.SearchResult
+ internal fun parseSearchVideo(result: SearchResult): ArrayList<VideosResult> {
+     val songsResult: ArrayList<VideosResult> = arrayListOf()
+     result.items.forEach {
+-        val song = it as SongItem
++        // SimpMusic Fix: skip rows that are not songs instead of failing the whole search.
++        val song = it as? SongItem ?: return@forEach
+         songsResult.add(
+             VideosResult(
+                 artists =
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt
+index b77d3c9..1fcbabc 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/SearchRepositoryImpl.kt
+@@ -97,6 +97,12 @@ internal class SearchRepositoryImpl(
+                         Logger.d("Search", "Error: ${e.message}")
+                         emit(Resource.Error<ArrayList<SongsResult>>(e.message.toString()))
+                     }
++            }.onFailure { e ->
++                // SimpMusic Fix: a failure here used to end the flow with no value at all.
++                if (e !is kotlinx.coroutines.CancellationException) {
++                    Logger.w("Search", "search failed: ${e::class.simpleName} ${e.message}")
++                    emit(Resource.Error("${e::class.simpleName}: ${e.message}"))
++                }
+             }
+         }.flowOn(Dispatchers.IO)
+ 
+@@ -133,6 +139,12 @@ internal class SearchRepositoryImpl(
+                         Logger.d("Search", "Error: ${e.message}")
+                         emit(Resource.Error<ArrayList<VideosResult>>(e.message.toString()))
+                     }
++            }.onFailure { e ->
++                // SimpMusic Fix: a failure here used to end the flow with no value at all.
++                if (e !is kotlinx.coroutines.CancellationException) {
++                    Logger.w("Search", "search failed: ${e::class.simpleName} ${e.message}")
++                    emit(Resource.Error("${e::class.simpleName}: ${e.message}"))
++                }
+             }
+         }.flowOn(Dispatchers.IO)
+ 
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+index a10eaf1..2c46264 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+@@ -309,9 +309,36 @@ class YouTube {
+     suspend fun search(
+         query: String,
+         filter: SearchFilter,
++    ): Result<SearchResult> {
++        // SimpMusic Fix: YouTube Music refuses searches whose country (Settings > Content country)
++        // it isn't offered in - gl=IR gets HTTP 400 for every query - so every search failed. Retry
++        // once in the US and keep using it for that country for the rest of the session.
++        val gl = locale.gl
++        if (searchFallbackFor != null && searchFallbackFor.equals(gl, ignoreCase = true)) return searchOnce(query, filter, FALLBACK_GL)
++        val first = searchOnce(query, filter, null)
++        if (first.isSuccess || gl.equals(FALLBACK_GL, ignoreCase = true)) return first
++        Logger.w("Fix/Search", "search with gl=$gl failed (${first.exceptionOrNull()?.let { "${it::class.simpleName}: ${it.message?.take(160)}" }}); retrying with gl=$FALLBACK_GL")
++        val second = searchOnce(query, filter, FALLBACK_GL)
++        if (second.isSuccess) {
++            searchFallbackFor = gl
++            Logger.w("Fix/Search", "search works with gl=$FALLBACK_GL; using it instead of gl=$gl for searches from now on")
++        }
++        return if (second.isSuccess) second else first
++    }
++
++    /** SimpMusic Fix: the app's country whose searches YouTube Music refused (searches then use [FALLBACK_GL]). */
++    private var searchFallbackFor: String? = null
++    private val FALLBACK_GL = "US"
++
++    private fun searchGl(): String? = searchFallbackFor?.takeIf { it.equals(locale.gl, ignoreCase = true) }?.let { FALLBACK_GL }
++
++    private suspend fun searchOnce(
++        query: String,
++        filter: SearchFilter,
++        gl: String?,
+     ): Result<SearchResult> =
+         runCatching {
+-            val response = ytMusic.search(WEB_REMIX, query, filter.value).body<SearchResponse>()
++            val response = ytMusic.search(WEB_REMIX, query, filter.value, gl = gl).body<SearchResponse>()
+             SearchResult(
+                 items =
+                     response.contents
+@@ -366,7 +393,7 @@ class YouTube {
+      */
+     suspend fun searchContinuation(continuation: String): Result<SearchResult> =
+         runCatching {
+-            val response = ytMusic.search(WEB_REMIX, continuation = continuation).body<SearchResponse>()
++            val response = ytMusic.search(WEB_REMIX, continuation = continuation, gl = searchGl()).body<SearchResponse>()
+             SearchResult(
+                 items =
+                     response.continuationContents
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt
+index 4afadf4..e9b4088 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/Ytmusic.kt
+@@ -329,11 +329,14 @@ class Ytmusic {
+         query: String? = null,
+         params: String? = null,
+         continuation: String? = null,
++        // SimpMusic Fix: search in another country than the app's (YouTube Music answers 400 for
++        // countries it isn't offered in, such as IR).
++        gl: String? = null,
+     ) = httpClient.post("search") {
+         ytClient(client, true)
+         setBody(
+             SearchBody(
+-                context = client.toContext(locale, visitorData),
++                context = client.toContext(if (gl != null) locale.copy(gl = gl) else locale, visitorData),
+                 query = query,
+                 params = params,
+             ),

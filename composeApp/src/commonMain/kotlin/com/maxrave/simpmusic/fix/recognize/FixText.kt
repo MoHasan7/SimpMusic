@@ -104,23 +104,44 @@ object FixText {
     val playSong get() = t("Play song", "پخش آهنگ")
     fun addedToLiked(title: String) = t("Added to Liked songs: $title", "به آهنگ‌های پسندیده اضافه شد: $title")
     fun removedFromLiked(title: String) = t("Removed from Liked songs: $title", "از آهنگ‌های پسندیده حذف شد: $title")
-    val noYtMatch get() = t("Couldn't find this song on YouTube Music", "این آهنگ در YouTube Music پیدا نشد")
     val saveFailed get() = t("Couldn't save the song", "ذخیره آهنگ ممکن نشد")
     val alreadyInPlaylist get() = t("Already in this playlist", "از قبل در این پلی‌لیست هست")
-    val confirmTitle get() = t("Is this the right song?", "آهنگ درست همین است؟")
-    fun confirmBody(
-        title: String,
-        artist: String,
-    ) = t(
-        "Shazam heard \"$title\" by $artist. The closest track on YouTube Music is:",
-        "Shazam آهنگ «$title» از $artist را شناخت. نزدیک‌ترین آهنگ در YouTube Music این است:",
-    )
-    val useThisSong get() = t("Use this song", "همین آهنگ")
     val searchInstead get() = t("Search instead", "جستجو کن")
     val cancel get() = t("Cancel", "لغو")
-    val tapAgainToLike get() = t("Tap again to like this match", "برای پسندیدن همین، دوباره بزنید")
     val matching get() = t("Finding the song…", "در حال پیدا کردن آهنگ…")
     fun likedShort(title: String) = t("Liked: $title", "پسندیده شد: $title")
     fun unlikedShort(title: String) = t("Unliked: $title", "پسند برداشته شد: $title")
     fun fromStream(name: String) = t("in $name", "در $name")
+
+    // The "Pick the song to save" picker (no confident match on YouTube Music)
+    val pickTitle get() = t("Pick the song to save", "آهنگی را که می‌خواهید ذخیره شود انتخاب کنید")
+    val pickTitlePlay get() = t("Pick the song to play", "آهنگی را که می‌خواهید پخش شود انتخاب کنید")
+    fun pickBody(
+        title: String,
+        artist: String,
+    ) = t(
+        "Shazam heard \"$title\" by $artist. These are the closest tracks on YouTube Music:",
+        "Shazam آهنگ «$title» از $artist را شناخت. نزدیک‌ترین آهنگ‌ها در YouTube Music:",
+    )
+    val pickForLike get() = t("The one you pick goes to Liked songs and is remembered for this song.", "آهنگ انتخابی به آهنگ‌های پسندیده اضافه و برای دفعه‌های بعد به خاطر سپرده می‌شود.")
+    val pickForPlaylist get() = t("Pick one, then choose the playlist. It's remembered for this song.", "یکی را انتخاب کنید، بعد پلی‌لیست را. انتخاب شما به خاطر سپرده می‌شود.")
+    val pickForPlay get() = t("The one you pick plays now and is remembered for this song.", "آهنگ انتخابی پخش و برای دفعه‌های بعد به خاطر سپرده می‌شود.")
+    val kindOriginal get() = t("Original", "اصلی")
+    val kindCover get() = t("Cover", "کاور")
+    val kindLive get() = t("Live", "اجرای زنده")
+    fun kindBy(artist: String) = t("By $artist", "از $artist")
+    val videoResult get() = t("Video", "ویدیو")
+    val noCandidates get() = t("No close match on YouTube Music. Try Search instead.", "مورد نزدیکی در YouTube Music پیدا نشد. از جستجو استفاده کنید.")
+    val searchingYt get() = t("Searching YouTube Music…", "در حال جستجو در YouTube Music…")
+    fun networkFailed(reason: String) = t("Couldn't reach YouTube Music: $reason", "اتصال به YouTube Music ممکن نشد: $reason")
+    val moreOptions get() = t("More options…", "گزینه‌های بیشتر…")
+    val tapToLike get() = t("Tap to like", "برای پسندیدن بزنید")
+    val noCloseMatch get() = t("No close match", "مورد نزدیکی نیست")
+    fun alreadyLiked(title: String) = t("Already in Liked songs: $title", "از قبل در آهنگ‌های پسندیده است: $title")
+
+    // Island card menu
+    val hideIsland get() = t("Hide island", "پنهان کردن آیلند")
+    val openApp get() = t("Open app", "باز کردن برنامه")
+    val islandSettings get() = t("Island settings", "تنظیمات آیلند")
+    val close get() = t("Close", "بستن")
 }
