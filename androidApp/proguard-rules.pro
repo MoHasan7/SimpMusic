@@ -228,3 +228,38 @@
 -dontwarn io.sentry.instrumentation.file.SentryFileOutputStream$Factory
 -dontwarn io.sentry.okhttp.SentryOkHttpEventListener
 -dontwarn io.sentry.okhttp.SentryOkHttpInterceptor
+# ---------------------------------------------------------------------------------------------
+# SimpMusic Fix (personal fork) additions
+# ---------------------------------------------------------------------------------------------
+# Shrink and optimize, but keep class and member names: reflection and serialization stay safe,
+# and Fix/* logs, diagnostics reports and stack traces stay readable.
+-dontobfuscate
+-keepattributes SourceFile,LineNumberTable
+
+# Everything the fork added: Dynamic Island (incl. the accessibility service), Spotify Wrapped,
+# updater, diagnostics, genre tags, lyrics sources, settings, and their serializable models.
+-keep class com.maxrave.simpmusic.fix.** { *; }
+-keep interface com.maxrave.simpmusic.fix.** { *; }
+-keepclassmembers class com.maxrave.simpmusic.fix.** {
+    *** Companion;
+    kotlinx.serialization.KSerializer serializer(...);
+}
+# Application, activities, services (also kept through the manifest; explicit for safety).
+-keep class com.maxrave.simpmusic.SimpMusicApplication { *; }
+-keep class com.maxrave.simpmusic.MainActivity { *; }
+-keep class * extends android.accessibilityservice.AccessibilityService { *; }
+
+# Rive (rive-android ships this rule too; JNI calls back into these classes).
+-keep class app.rive.** { *; }
+-dontwarn app.rive.**
+
+# Koin: definitions are lambdas, but keep its core intact (cheap, avoids surprises).
+-keep class org.koin.** { *; }
+-dontwarn org.koin.**
+
+# Kermit (diagnostics timeline log writer).
+-keep class co.touchlab.kermit.** { *; }
+-dontwarn co.touchlab.kermit.**
+
+# Profile installer: writes the bundled baseline profile on first launch.
+-keep class androidx.profileinstaller.** { *; }

@@ -107,9 +107,11 @@ android {
     buildTypes {
         release {
             // SimpMusic Fix: a non-debuggable build with the debug builds' id, version suffix and key,
-            // so it installs over them; no R8 (nothing gets stripped that reflection needs).
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // so it installs over them. R8 shrinks it with upstream's own release rules plus the
+            // fork's (proguard-rules.pro, "SimpMusic Fix" section; names are not obfuscated): ~1-2
+            // dex files instead of ~12, so Android installs (verifies/compiles) it much faster.
+            isMinifyEnabled = true
+            isShrinkResources = true
             isDebuggable = false
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
@@ -145,7 +147,10 @@ android {
         buildConfig = true
     }
     packaging {
-        jniLibs.useLegacyPackaging = true
+        // SimpMusic Fix: native libraries stored uncompressed and page-aligned in the APK
+        // (extractNativeLibs=false), so the installer maps them in place instead of unpacking
+        // ~34 MB of .so files on every update.
+        jniLibs.useLegacyPackaging = false
         // SimpMusic Fix: rive-android and ffmpeg-kit both ship the NDK's libc++_shared.so.
         jniLibs.pickFirsts += "lib/**/libc++_shared.so"
         jniLibs.excludes +=
