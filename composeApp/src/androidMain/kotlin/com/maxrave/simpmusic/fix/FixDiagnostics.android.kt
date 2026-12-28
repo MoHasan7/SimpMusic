@@ -112,7 +112,13 @@ actual object FixDiagnostics {
             }
             previous?.uncaughtException(thread, throwable)
         }
-        timeline(TAG, "--- app started: ${versionLine(application)}, pid ${Process.myPid()} ---")
+        val importance =
+            runCatching {
+                val info = android.app.ActivityManager.RunningAppProcessInfo()
+                android.app.ActivityManager.getMyMemoryState(info)
+                info.importance.toString()
+            }.getOrDefault("?")
+        timeline(TAG, "--- app started: ${versionLine(application)}, pid ${Process.myPid()}, importance at start $importance ---")
     }
 
     /** Adds a line to the timeline only (not the App log). */
@@ -499,6 +505,10 @@ actual object FixDiagnostics {
             section("Player (programmatic play)")
             safe("Player focus / resume") { com.maxrave.domain.utils.FixPlayGuard.describe?.invoke() ?: "player not created yet" }
             safe("Auto-resume limit after a transient audio focus loss") { "${com.maxrave.domain.utils.FixPlayGuard.maxAutoResumeMs / 1000} s" }
+            safe("Last play pressed") {
+                val at = com.maxrave.domain.utils.FixPlayGuard.lastPlayRequestAt
+                if (at == 0L) "never since start (nothing may start playing until something asks)" else "${(android.os.SystemClock.elapsedRealtime() - at) / 1000} s ago"
+            }
             safe("Last play requests (who asked)") { com.maxrave.domain.utils.FixPlayGuard.recentPlays.joinToString("\n").ifEmpty { "none since start" } }
 
             section("Settings (secrets removed)")

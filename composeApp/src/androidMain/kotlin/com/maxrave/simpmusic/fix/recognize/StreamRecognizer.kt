@@ -261,6 +261,24 @@ internal object StreamRecognizer : KoinComponent {
             out to totalSamples
         }
 
+    /**
+     * The [seconds] of the current item's audio that END [skip] samples before the newest one (an
+     * earlier window that does not overlap the last [skip] samples), and the sample index it ends at.
+     */
+    private fun earlierAudio(
+        skip: Int,
+        seconds: Int,
+    ): Pair<ShortArray, Long> =
+        synchronized(lock) {
+            val have = minOf(totalSamples - mediaStart, ring.size.toLong())
+            val n = minOf(have - skip, seconds.toLong() * RATE).toInt().coerceAtLeast(0)
+            val end = totalSamples - skip
+            val out = ShortArray(n)
+            val from = end - n
+            for (i in 0 until n) out[i] = ring[((from + i) % ring.size).toInt()]
+            out to end
+        }
+
     /** The current item's samples after index [from] (for the speech recognizer's pipe), and the index after them. */
     fun readSince(from: Long): Pair<ShortArray, Long> =
         synchronized(lock) {
@@ -470,12 +488,13 @@ internal object StreamRecognizer : KoinComponent {
             }
             setStatus(s, if (s.candidate != null) StreamStatus.CHECKING else StreamStatus.IDENTIFYING, keepMessage = true)
             val started = SystemClock.elapsedRealtime()
-            val answer = SongRecognizer.identifyPcm(pcm, RATE)
+            var answer = SongRecognizer.identifyPcm(pcm, RATE)
             val took = SystemClock.elapsedRealtime() - started
+            var usedSamples = pcm.size
+            var usedEnd = endSample
             s.identifications++
             s.lastIdAt = SystemClock.elapsedRealtime()
             s.lastIdEndSample = endSample
-            val now = SystemClock.elapsedRealtime()
             Logger.i(
                 TAG,
                 "Shazam ($reason, ${pcm.size / RATE} s of player audio, ${took} ms): " +
@@ -487,10 +506,36 @@ internal object StreamRecognizer : KoinComponent {
                         is ShazamAnswer.Failed -> "failed (${answer.reason})"
                     },
             )
-            when (answer) {
-                is ShazamAnswer.Match -> onMatch(s, answer, pcm.size * 1000L / RATE, endSample, manual)
+            // No match on the newest seconds (talk over the music, a jingle): try once more with the
+            // earlier, non-overlapping seconds still in the 20 s buffer before waiting for the timer.
+            if (answer is ShazamAnswer.NoMatch && pcm.size >= ID_SECONDS * RATE) {
+                val (older, olderEnd) = earlierAudio(pcm.size, RING_SECONDS - ID_SECONDS)
+                if (older.size >= MIN_SECONDS * RATE && session === s) {
+                    val t0 = SystemClock.elapsedRealtime()
+                    val second = SongRecognizer.identifyPcm(older, RATE)
+                    Logger.i(
+                        TAG,
+                        "Shazam ($reason, earlier ${older.size / RATE} s window, ${SystemClock.elapsedRealtime() - t0} ms): " +
+                            when (second) {
+                                is ShazamAnswer.Match -> "\"${second.title}\" - ${second.artist}, offset ${second.offsetSec ?: "-"} s"
+                                is ShazamAnswer.NoMatch -> "no match"
+                                is ShazamAnswer.RateLimited -> "rate limited"
+                                is ShazamAnswer.Unreachable -> "unreachable (${second.reason})"
+                                is ShazamAnswer.Failed -> "failed (${second.reason})"
+                            },
+                    )
+                    if (second is ShazamAnswer.Match || second is ShazamAnswer.RateLimited) {
+                        answer = second
+                        usedSamples = older.size
+                        usedEnd = olderEnd
+                    }
+                }
+            }
+            val now = SystemClock.elapsedRealtime()
+            when (val ans = answer) {
+                is ShazamAnswer.Match -> onMatch(s, ans, usedSamples * 1000L / RATE, usedEnd, manual)
                 is ShazamAnswer.NoMatch -> {
-                    s.nextAt = now + maxOf(NO_MATCH_MS, answer.retryMs ?: 0L)
+                    s.nextAt = now + maxOf(NO_MATCH_MS, ans.retryMs ?: 0L)
                     if (s.candidate != null) s.checks++
                     setStatus(s, StreamStatus.IDLE, if (manual) FixText.noMatch else null, keepMessage = !manual)
                 }
@@ -500,7 +545,7 @@ internal object StreamRecognizer : KoinComponent {
                 }
                 is ShazamAnswer.Unreachable -> {
                     s.nextAt = now + UNREACHABLE_MS
-                    if (!s.unreachableShown) Logger.w(TAG, "Shazam is unreachable from this network: ${answer.reason}")
+                    if (!s.unreachableShown) Logger.w(TAG, "Shazam is unreachable from this network: ${ans.reason}")
                     s.unreachableShown = true
                     setStatus(s, StreamStatus.IDLE, FixText.shazamUnreachable)
                 }

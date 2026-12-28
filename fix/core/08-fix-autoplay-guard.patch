@@ -1,0 +1,471 @@
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt
+index 73a2c52..85b53a8 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixPlayGuard.kt
+@@ -26,16 +26,46 @@ object FixPlayGuard {
+     @Volatile
+     var describe: (() -> String)? = null
+ 
+-    /** The last few play requests with their callers (newest last), for diagnostics. */
++    /**
++     * How long a play press keeps counting as "the user just pressed play": a playback error from a
++     * lost network (VPN reconnecting, Wi-Fi gone) only reloads the song playing again within this
++     * time of the press. Later, the song stays paused when the network comes back.
++     */
++    const val RECENT_PLAY_MS: Long = 60_000L
++
++    /** The last few play/pause requests and player starts with their callers (newest last), for diagnostics. */
+     @Volatile
+     var recentPlays: List<String> = emptyList()
+         private set
+ 
++    /** When the last play request arrived (elapsedRealtime, set by the player); 0 = none since the app started. */
++    @Volatile
++    var lastPlayRequestAt: Long = 0L
++
++    /**
++     * The last play/pause that reached the media session from outside the app's own screens
++     * (notification, lock screen, Bluetooth/headset button, Android Auto, playback resumption), with
++     * when it arrived (elapsedRealtime). The player names it as the caller of the play that follows.
++     */
++    @Volatile
++    var lastSessionRequest: String? = null
++
++    @Volatile
++    var lastSessionRequestAt: Long = 0L
++
++    fun noteSessionRequest(
++        what: String,
++        atElapsed: Long,
++    ) {
++        lastSessionRequest = what
++        lastSessionRequestAt = atElapsed
++    }
++
+     fun cancelResume(reason: String) {
+         cancelPendingResume?.invoke(reason)
+     }
+ 
+     fun recordPlay(line: String) {
+-        recentPlays = (recentPlays + line).takeLast(12)
++        recentPlays = (recentPlays + line).takeLast(20)
+     }
+ }
+diff --git a/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt b/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
+index e2c14a8..52e08c3 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/exoplayer/CrossfadeExoPlayerAdapter.kt
+@@ -284,6 +284,66 @@ internal class CrossfadeExoPlayerAdapter(
+     @Volatile
+     private var playFromFocusGain = false
+ 
++    /** SimpMusic Fix: the next play() is the READY transition honouring an earlier request (not a new one). */
++    @Volatile
++    private var playFromReady = false
++
++    /**
++     * SimpMusic Fix: when the last play request arrived (elapsedRealtime); 0 = nothing has asked to
++     * play since the app started. Every way into playback that is not a play request (a restored
++     * queue, a live stream rebuilt as HLS, a retry after a source error, the READY transition) is
++     * refused while this is 0, so a process the system starts on its own (accessibility host,
++     * service restart, network change) stays silent.
++     */
++    @Volatile
++    private var lastPlayRequestAt = 0L
++
++    private fun fixNow(): Long = android.os.SystemClock.elapsedRealtime()
++
++    private fun fixRecord(line: String) {
++        com.maxrave.domain.utils.FixPlayGuard.recordPlay(
++            "${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $line",
++        )
++    }
++
++    /** SimpMusic Fix: the play/pause the media session just received from outside the app, if any (within 3 s). */
++    private fun fixSessionHint(): String? {
++        val at = com.maxrave.domain.utils.FixPlayGuard.lastSessionRequestAt
++        if (at == 0L || fixNow() - at > 3_000L) return null
++        return com.maxrave.domain.utils.FixPlayGuard.lastSessionRequest
++    }
++
++    /** SimpMusic Fix: the error came from a lost network (no route, DNS failure, timeout, or no usable network now). */
++    private fun PlaybackException.fixIsNetworkLoss(): Boolean {
++        if (errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
++            errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT
++        ) {
++            return true
++        }
++        val netCause =
++            generateSequence<Throwable>(this) { it.cause }.take(12).any {
++                it is java.net.UnknownHostException || it is java.net.ConnectException ||
++                    it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException
++            }
++        if (netCause) return true
++        return runCatching {
++            val cm = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return@runCatching false
++            val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return@runCatching true
++            !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
++        }.getOrDefault(false)
++    }
++
++    private fun fixPwrReason(reason: Int): String =
++        when (reason) {
++            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "USER_REQUEST"
++            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "AUDIO_FOCUS_LOSS"
++            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "AUDIO_BECOMING_NOISY"
++            Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "REMOTE"
++            Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> "END_OF_MEDIA_ITEM"
++            Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG -> "SUPPRESSED_TOO_LONG"
++            else -> "reason $reason"
++        }
++
+     private val audioFocusListener =
+         AudioManager.OnAudioFocusChangeListener { focusChange ->
+             when (focusChange) {
+@@ -343,7 +403,8 @@ internal class CrossfadeExoPlayerAdapter(
+             }
+         }
+         com.maxrave.domain.utils.FixPlayGuard.describe = {
+-            "state $internalState, playWhenReady $internalPlayWhenReady, focus ${if (hasAudioFocus) "held" else "not held"}, " +
++            "state $internalState, playWhenReady $internalPlayWhenReady, last play request ${if (lastPlayRequestAt == 0L) "none since start" else "${(fixNow() - lastPlayRequestAt) / 1000} s ago"}, " +
++                "focus ${if (hasAudioFocus) "held" else "not held"}, " +
+                 "resume armed ${if (resumeOnFocusGain) "yes (lost ${(android.os.SystemClock.elapsedRealtime() - focusLostAt) / 1000} s ago)" else "no"}"
+         }
+     }
+@@ -880,11 +941,32 @@ internal class CrossfadeExoPlayerAdapter(
+         Logger.d(TAG, "play() called (state: $internalState, playWhenReady: $internalPlayWhenReady)")
+         // SimpMusic Fix: every play is logged with what asked for it, so diagnostics can prove an
+         // unwanted start. Already playing = nothing starts, not logged.
+-        if (internalState != InternalState.PLAYING || !internalPlayWhenReady) {
+-            val who = if (playFromFocusGain) "audio focus regained" else fixPlayCaller()
++        val fromReady = playFromReady
++        playFromReady = false
++        if (fromReady) {
++            // The READY transition starting a request made while the track was loading; that request was logged.
++            Logger.i(FIX_PLAYER_TAG, "playback starts: track ready, play was requested ${(fixNow() - lastPlayRequestAt) / 1000} s ago")
++            fixRecord("start: track ready (play requested earlier)")
++        } else if (internalState != InternalState.PLAYING || !internalPlayWhenReady) {
++            val focus = playFromFocusGain
+             playFromFocusGain = false
+-            if (who != "audio focus regained") Logger.i(FIX_PLAYER_TAG, "play requested by $who (state $internalState)")
+-            com.maxrave.domain.utils.FixPlayGuard.recordPlay("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $who")
++            val who =
++                if (focus) {
++                    "audio focus regained"
++                } else {
++                    val caller = fixPlayCaller()
++                    fixSessionHint()?.let { "$it ($caller)" } ?: caller
++                }
++            if (!focus) {
++                lastPlayRequestAt = fixNow()
++                com.maxrave.domain.utils.FixPlayGuard.lastPlayRequestAt = lastPlayRequestAt
++                Logger.i(FIX_PLAYER_TAG, "play requested by $who (state $internalState)")
++            }
++            fixRecord("play by $who")
++        } else {
++            // Already playing: nothing starts, but a press still counts as the user wanting it to play.
++            lastPlayRequestAt = fixNow()
++            com.maxrave.domain.utils.FixPlayGuard.lastPlayRequestAt = lastPlayRequestAt
+         }
+         castRemotePlayer?.let { remote ->
+             internalPlayWhenReady = true
+@@ -926,6 +1008,27 @@ internal class CrossfadeExoPlayerAdapter(
+                     cachedIsLoading = false
+                 }
+ 
++                InternalState.ERROR -> {
++                    // SimpMusic Fix: after a playback error (e.g. the network was lost) the song stays
++                    // paused; Play pressed now loads it again (fresh stream URL) and plays it.
++                    val index = localCurrentMediaItemIndex
++                    if (index in playlist.indices) {
++                        val videoId = playlist[index].mediaId
++                        Logger.i(FIX_PLAYER_TAG, "play pressed after a playback error: loading $videoId again")
++                        internalPlayWhenReady = true
++                        retryCount = 0
++                        retryVideoId = null
++                        runCatching {
++                            streamRepository.invalidateFormat(videoId)
++                            streamRepository.invalidateFormat("${com.maxrave.common.MERGING_DATA_TYPE.VIDEO}$videoId")
++                        }
++                        precachedPlayers.remove(videoId)?.player?.release()
++                        loadAndPlayTrackInternal(index, cachedPosition.coerceAtLeast(0L), shouldPlayIn = true, why = "play pressed after a playback error")
++                    } else {
++                        Logger.w(TAG, "Play: Called in invalid state: $internalState")
++                    }
++                }
++
+                 else -> {
+                     Logger.w(TAG, "Play: Called in invalid state: $internalState")
+                 }
+@@ -941,6 +1044,12 @@ internal class CrossfadeExoPlayerAdapter(
+             resumeOnFocusGain = false
+             Logger.i(FIX_PLAYER_TAG, "pending resume after audio focus loss cancelled: paused")
+         }
++        // SimpMusic Fix: pauses are logged too (only ones that stop something), so a report shows who paused.
++        if (internalState == InternalState.PLAYING || internalPlayWhenReady) {
++            val who = fixSessionHint()?.let { "$it (${fixPlayCaller()})" } ?: fixPlayCaller()
++            Logger.i(FIX_PLAYER_TAG, "pause requested by $who (state $internalState)")
++            fixRecord("pause by $who")
++        }
+         castRemotePlayer?.let { remote ->
+             internalPlayWhenReady = false
+             remote.pause()
+@@ -977,6 +1086,9 @@ internal class CrossfadeExoPlayerAdapter(
+                     }
+ 
+                     else -> {
++                        // SimpMusic Fix: paused while idle/ended/after an error still means "stay paused"
++                        // (left true, the next load would start playing on its own).
++                        internalPlayWhenReady = false
+                         Logger.w(TAG, "Pause: Called in invalid state: $internalState")
+                     }
+                 }
+@@ -1876,7 +1988,16 @@ internal class CrossfadeExoPlayerAdapter(
+             }
+ 
+             InternalState.READY -> {
+-                if (internalPlayWhenReady) {
++                if (internalPlayWhenReady && lastPlayRequestAt == 0L) {
++                    // SimpMusic Fix: nothing has asked to play since the app started (the default intent
++                    // is "play"), so a track that becomes ready now stays paused.
++                    internalPlayWhenReady = false
++                    Logger.i(FIX_PLAYER_TAG, "blocked a start: track ready but nothing asked to play since SimpMusic started")
++                    fixRecord("blocked: track ready, no play since start")
++                    listeners.forEach { it.onPlaybackStateChanged(PlayerConstants.STATE_READY) }
++                    listeners.forEach { it.onIsPlayingChanged(false) }
++                } else if (internalPlayWhenReady) {
++                    playFromReady = true
+                     play()
+                 } else {
+                     listeners.forEach { it.onPlaybackStateChanged(PlayerConstants.STATE_READY) }
+@@ -1922,10 +2043,23 @@ internal class CrossfadeExoPlayerAdapter(
+     private fun loadAndPlayTrackInternal(
+         index: Int,
+         startPositionMs: Long,
+-        shouldPlay: Boolean,
++        shouldPlayIn: Boolean,
++        why: String = "track load",
+     ) {
+         if (index !in playlist.indices) return
+ 
++        // SimpMusic Fix: no load starts playing before anything has asked to play since the app
++        // started - this is what keeps a restored queue (process started by the system) silent.
++        val shouldPlay =
++            if (shouldPlayIn && lastPlayRequestAt == 0L && castPlaybackRouter?.takeIf { isCastActive } == null) {
++                internalPlayWhenReady = false
++                Logger.i(FIX_PLAYER_TAG, "blocked a start: $why for ${playlist[index].mediaId} - nothing asked to play since SimpMusic started; loading paused")
++                fixRecord("blocked: $why, no play since start")
++                false
++            } else {
++                shouldPlayIn
++            }
++
+         val mediaItem = playlist[index]
+         val videoId = mediaItem.mediaId
+ 
+@@ -2041,6 +2175,13 @@ internal class CrossfadeExoPlayerAdapter(
+                     // Auto-play if requested; during a call (focus refused) the track loads paused
+                     val blockedByCall = shouldPlay && !requestAudioFocusInternal() && isInCall()
+                     if (shouldPlay && !blockedByCall) {
++                        if (why != "track load") {
++                            Logger.i(FIX_PLAYER_TAG, "playback starts: $why for $videoId (play requested ${(fixNow() - lastPlayRequestAt) / 1000} s ago)")
++                            fixRecord("start: $why")
++                        }
++                        // A load that plays carries the intent; without this the state could say PLAYING
++                        // while playWhenReady still said paused (seen in fix-32's report).
++                        internalPlayWhenReady = true
+                         player.play()
+                         transitionToState(InternalState.PLAYING)
+                         retryAudioFocusWhilePlaying()
+@@ -2128,6 +2269,30 @@ internal class CrossfadeExoPlayerAdapter(
+                     }
+                 }
+ 
++                override fun onPlayWhenReadyChanged(
++                    playWhenReady: Boolean,
++                    reason: Int,
++                ) {
++                    // SimpMusic Fix: every false -> true of the real player is logged with its reason, so a
++                    // start that skipped every path above still shows in the report - and one that
++                    // happens before anything asked to play is undone.
++                    if (!playWhenReady) return
++                    val id = playlist.getOrNull(localCurrentMediaItemIndex)?.mediaId
++                    Logger.i(FIX_PLAYER_TAG, "player playWhenReady false -> true (${fixPwrReason(reason)}) for $id, state $internalState")
++                    if (lastPlayRequestAt == 0L && player == currentPlayer && !isCastActive) {
++                        Logger.w(FIX_PLAYER_TAG, "blocked a start at the player: nothing asked to play since SimpMusic started (${fixPwrReason(reason)})")
++                        fixRecord("blocked at player (${fixPwrReason(reason)}), no play since start")
++                        coroutineScope.launch {
++                            if (lastPlayRequestAt != 0L || player != currentPlayer) return@launch
++                            player.pause()
++                            internalPlayWhenReady = false
++                            if (internalState == InternalState.PLAYING) transitionToState(InternalState.PAUSED)
++                        }
++                    } else {
++                        fixRecord("player start (${fixPwrReason(reason)}) $id")
++                    }
++                }
++
+                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                     if (player != currentPlayer) {
+                         Logger.d(TAG, "Ignoring onPlaybackStateChanged from non-current player")
+@@ -2172,9 +2337,15 @@ internal class CrossfadeExoPlayerAdapter(
+                     // retry, and not counted as one: it is a different source, not the same one again.
+                     if (error.isLiveStreamDetected() && currentVideoId != null) {
+                         Logger.w(TAG, "$currentVideoId is a live stream; loading it again as HLS")
++                        // SimpMusic Fix: this used to reload with shouldPlay = true whatever the player
++                        // was doing - a queue restored PAUSED at process start (e.g. after the VPN came
++                        // back) started playing the live on its own, without any play() call (fix-32
++                        // report: audio at 16:48:42, "no play requests since start"). Keep the intent.
++                        val wantPlay = internalPlayWhenReady
++                        Logger.i(FIX_PLAYER_TAG, "live stream $currentVideoId rebuilt as HLS: ${if (wantPlay) "playing (play was requested)" else "stays paused (nothing asked to play)"}")
+                         coroutineScope.launch {
+                             precachedPlayers.remove(currentVideoId)?.player?.release()
+-                            loadAndPlayTrackInternal(localCurrentMediaItemIndex, 0L, shouldPlay = true)
++                            loadAndPlayTrackInternal(localCurrentMediaItemIndex, 0L, shouldPlayIn = wantPlay, why = "live stream rebuilt as HLS")
+                         }
+                         return
+                     }
+@@ -2199,6 +2370,24 @@ internal class CrossfadeExoPlayerAdapter(
+                             // Snapshot the current position so the retry resumes where playback
+                             // failed instead of restarting the track from the beginning.
+                             val resumePositionMs = cachedPosition.coerceAtLeast(0L)
++                            // SimpMusic Fix: the retry used to play whatever the player was doing. It now
++                            // plays only if play was wanted, and after a network loss only if play was
++                            // pressed within the last minute - otherwise the song reloads paused and
++                            // does not start by itself when the network/VPN comes back.
++                            val wanted = internalPlayWhenReady
++                            val netLoss = error.fixIsNetworkLoss()
++                            val sincePress = if (lastPlayRequestAt == 0L) Long.MAX_VALUE else fixNow() - lastPlayRequestAt
++                            val retryPlays = wanted && (!netLoss || sincePress <= com.maxrave.domain.utils.FixPlayGuard.RECENT_PLAY_MS)
++                            if (!retryPlays) internalPlayWhenReady = false
++                            Logger.i(
++                                FIX_PLAYER_TAG,
++                                "retry after source error ${error.errorCodeName} for $currentVideoId: " +
++                                    when {
++                                        retryPlays -> "plays on"
++                                        !wanted -> "stays paused (was paused)"
++                                        else -> "network lost, reloading paused (play pressed ${if (sincePress == Long.MAX_VALUE) "never" else "${sincePress / 1000} s ago"}); press play to resume"
++                                    },
++                            )
+                             coroutineScope.launch {
+                                 try {
+                                     // Invalidate cached format so ResolvingDataSource fetches a fresh URL
+@@ -2207,7 +2396,7 @@ internal class CrossfadeExoPlayerAdapter(
+                                     // Evict from precache (it may hold a stale player)
+                                     precachedPlayers.remove(currentVideoId)?.player?.release()
+                                     // Reload the track at the saved position
+-                                    loadAndPlayTrackInternal(localCurrentMediaItemIndex, resumePositionMs, shouldPlay = true)
++                                    loadAndPlayTrackInternal(localCurrentMediaItemIndex, resumePositionMs, shouldPlayIn = retryPlays, why = "retry after source error ${error.errorCodeName}")
+                                 } catch (e: Exception) {
+                                     if (e is CancellationException) throw e
+                                     Logger.e(TAG, "Retry failed: ${e.message}", e)
+diff --git a/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt b/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt
+index aa170db..e8ec91b 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/service/SimpleMediaService.kt
+@@ -94,6 +94,7 @@ internal class SimpleMediaService :
+     override fun onCreate() {
+         super.onCreate()
+         Logger.w("Service", "Simple Media Service Created")
++        Logger.i("Fix/Player", "media service created (session ${if (mediaSession == null) "new" else "kept"})")
+ 
+         setMediaNotificationProvider(
+             DefaultMediaNotificationProvider(
+@@ -141,6 +142,12 @@ internal class SimpleMediaService :
+         startId: Int,
+     ): Int {
+         Logger.w("Service", "Simple Media Service Received Action: ${intent?.action}")
++        // SimpMusic Fix: who started the service (a null intent is Android restarting it after the process died).
++        Logger.i(
++            "Fix/Player",
++            "media service start: ${intent?.action ?: if (intent == null) "no intent (restarted by Android)" else "no action"}" +
++                (if (flags != 0) ", flags $flags" else "") + ", startId $startId",
++        )
+         return super.onStartCommand(intent, flags, startId)
+     }
+ 
+@@ -183,6 +190,14 @@ internal class SimpleMediaService :
+         if (simpleMediaServiceHandler.shouldReleaseOnTaskRemoved()) {
+             release()
+         }
++        // SimpMusic Fix: a session left registered outlives this service object, and the next onCreate
++        // in the same process then crashed with "Session ID must be unique" (fix-32 report, 17:09:40),
++        // which put the app into a restart loop. The session (not the player) is released here.
++        mediaSession?.let { session ->
++            runCatching { session.release() }
++            mediaSession = null
++            Logger.i("Fix/Player", "media service destroyed: session released")
++        }
+     }
+ 
+     override fun onTrimMemory(level: Int) {
+diff --git a/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt b/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt
+index 08a18a0..33545ec 100644
+--- a/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt
++++ b/media/media3/src/main/java/com/maxrave/media3/service/callback/SimpleMediaSessionCallback.kt
+@@ -172,6 +172,14 @@ internal class SimpleMediaSessionCallback(
+         playerCommand: Int,
+     ): Int {
+         Logger.w(TAG, "Player Command $playerCommand")
++        // SimpMusic Fix: a play/pause from a media controller outside the app's screens (notification,
++        // lock screen, Bluetooth, Android Auto) - the player names it as the caller of the play that follows.
++        if (playerCommand == Player.COMMAND_PLAY_PAUSE) {
++            val what = "media session play/pause from ${controller.packageName}${if (controller.packageName == context.packageName) " (notification or app's own controller)" else ""}"
++            com.maxrave.domain.utils.FixPlayGuard.noteSessionRequest(what, android.os.SystemClock.elapsedRealtime())
++            com.maxrave.domain.utils.FixPlayGuard.recordPlay("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $what")
++            Logger.i("Fix/Player", what)
++        }
+         // Next and Previous go through the handler only, the way the app's own buttons do, and Media3
+         // is told not to run them as well. Both used to run: two Previous calls mid-song restarted the
+         // song and then, reading the position as 0, went to the song before. The handler path, not
+@@ -250,6 +258,35 @@ internal class SimpleMediaSessionCallback(
+         return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS))
+     }
+ 
++    /**
++     * SimpMusic Fix: logs every media button (headset, Bluetooth, the system's media keys) with its key
++     * and sender, and remembers it so the play it causes is attributed to it. Handling is unchanged.
++     */
++    @UnstableApi
++    override fun onMediaButtonEvent(
++        session: MediaSession,
++        controllerInfo: MediaSession.ControllerInfo,
++        intent: android.content.Intent,
++    ): Boolean {
++        runCatching {
++            @Suppress("DEPRECATION")
++            val key: android.view.KeyEvent? =
++                if (android.os.Build.VERSION.SDK_INT >= 33) {
++                    intent.getParcelableExtra(android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
++                } else {
++                    intent.getParcelableExtra(android.content.Intent.EXTRA_KEY_EVENT)
++                }
++            if (key != null && key.action == android.view.KeyEvent.ACTION_DOWN) {
++                val what = "media button ${android.view.KeyEvent.keyCodeToString(key.keyCode)} from ${controllerInfo.packageName}" +
++                    (if (key.repeatCount > 0) " (repeat ${key.repeatCount})" else "")
++                com.maxrave.domain.utils.FixPlayGuard.noteSessionRequest(what, android.os.SystemClock.elapsedRealtime())
++                com.maxrave.domain.utils.FixPlayGuard.recordPlay("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} $what")
++                Logger.i("Fix/Player", what)
++            }
++        }
++        return super.onMediaButtonEvent(session, controllerInfo, intent)
++    }
++
+     /**
+      * Playback resumption: a `play` command that arrives with nothing loaded in the player.
+      *
+@@ -289,7 +326,13 @@ internal class SimpleMediaSessionCallback(
+     ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+         Logger.w(TAG, "onPlaybackResumption: ${controller.packageName}, isForPlayback=$isForPlayback")
+         // SimpMusic Fix: a system media button / resumption control asked to play (logged as the cause).
+-        if (isForPlayback) Logger.i("Fix/Player", "play requested by media resumption from ${controller.packageName} (system media button or media controls)")
++        if (isForPlayback) {
++            Logger.i("Fix/Player", "play requested by media resumption from ${controller.packageName} (system media button or media controls)")
++            com.maxrave.domain.utils.FixPlayGuard.noteSessionRequest("media resumption from ${controller.packageName}", android.os.SystemClock.elapsedRealtime())
++            com.maxrave.domain.utils.FixPlayGuard.recordPlay("${java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())} media resumption from ${controller.packageName}")
++        } else {
++            Logger.i("Fix/Player", "media resumption asked by ${controller.packageName} for the recent item only (nothing plays)")
++        }
+         if (isForPlayback) resumeSavedQueue()
+         return Futures.immediateFuture(
+             MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET),
