@@ -6,6 +6,8 @@
 # Output:
 #  - SimpMusic-Fix-Desktop-<run>-windows-x64.msi            per-user installer (no admin needed)
 #  - SimpMusic-Fix-Desktop-<run>-windows-x64-portable.zip   unzip anywhere, run "SimpMusic Fix.exe"
+#  - SimpMusic-Fix-Desktop-<run>-from-<M>.smfxd             in-app update patches from the 1-3 previous desktop releases
+#  - desktop-update.json (+ .sig)                           signed manifest the in-app updater reads (docs/desktop-updates.md)
 name: Build SimpMusic Fix Desktop (Windows)
 on:
   workflow_dispatch:
@@ -90,6 +92,14 @@ jobs:
           sed -i 's|^        jvmArgs += "--add-opens=java.base/java.nio=ALL-UNNAMED"$|&\n        jvmArgs += "-Xmx512m"\n        jvmArgs += "-Dfile.encoding=UTF-8"|' "$F"
           grep -n -E 'packageName|packageVersion|menuGroup|perUserInstall|upgradeUuid|jvmArgs \+=' "$F"
 
+      - name: Write the desktop build number (the in-app updater compares it with desktop-v* releases)
+        run: |
+          F=composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/DesktopBuild.kt
+          sed -i "s|^const val DESKTOP_BUILD_NUMBER = 0$|const val DESKTOP_BUILD_NUMBER = ${FIX_NUMBER}|" "$F"
+          grep -n "DESKTOP_BUILD_NUMBER = ${FIX_NUMBER}$" "$F"
+          # The key the app checks updates with must be the one in fix/desktop-update-public-key.txt.
+          grep -q "PUBLIC_KEY_B64 = \"$(tr -d '\r\n' < fix/desktop-update-public-key.txt)\"" composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/DesktopUpdateCore.kt
+
       - uses: actions/setup-java@v5
         with:
           java-version: 21
@@ -135,6 +145,24 @@ jobs:
           $j = Get-Content -Raw composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyProbeIo.kt
           if (($a -replace '(?s)/\*.*?\*/','') -ne ($j -replace '(?s)/\*.*?\*/','')) { Write-Error "androidMain ProxyProbeIo.kt differs from jvmMain"; exit 1 }
 
+      - name: Check "Sign in with Lemon" (SMLH1) against the test vectors Lemon checks too
+        shell: pwsh
+        run: |
+          foreach ($a in 'kotlinx-serialization-json-jvm','kotlinx-serialization-core-jvm') {
+            Invoke-WebRequest -Uri "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/$a/1.7.3/$a-1.7.3.jar" -OutFile "$a.jar"
+          }
+          $cp = "kotlinx-serialization-json-jvm.jar;kotlinx-serialization-core-jvm.jar"
+          & kc/kotlinc/bin/kotlinc.bat -cp $cp composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/signin/LemonHandoff.kt fix/ci/LemonHandoffCheck.kt -include-runtime -d handoff-check.jar
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          java -cp "handoff-check.jar;$cp" LemonHandoffCheckKt docs/lemon-handoff-vectors.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & kc/kotlinc/bin/kotlinc.bat -cp $cp composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/DesktopUpdateCore.kt composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt fix/ci/DesktopUpdateCheck.kt -include-runtime -d desktop-check.jar
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The desktop and Android copies of the patch applier must stay identical.
+          $a = Get-Content -Raw composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt
+          $j = Get-Content -Raw composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt
+          if ($a -ne $j) { Write-Error "jvmMain FixDeltaApplier.kt differs from androidMain"; exit 1 }
+
       - name: Build the Windows app (portable folder + MSI)
         run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --no-configuration-cache --stacktrace
 
@@ -150,6 +178,69 @@ jobs:
           cp "$MSI" "dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64.msi"
           (cd "desktopApp/build/compose/binaries/main/app" && 7z a -tzip -mx=7 "$GITHUB_WORKSPACE/dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64-portable.zip" "SimpMusic Fix" > /dev/null)
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -la dist
+
+      - name: In-app update files (patches from the previous desktop releases, signed manifest) and a real helper run
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DESKTOP_UPDATE_KEY: ${{ secrets.DESKTOP_UPDATE_KEY }}
+        run: |
+          set -e
+          python -m pip install --quiet bsdiff4 cryptography
+          APP="desktopApp/build/compose/binaries/main/app/SimpMusic Fix"
+          ZIP="dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64-portable.zip"
+          MSI="dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64.msi"
+          PREV=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName --jq '.[].tagName' \
+                 | sed -n 's/^desktop-v\([0-9][0-9]*\)$/\1/p' | awk -v n="$FIX_NUMBER" '$1 < n' | sort -rn | head -3)
+          echo "previous desktop releases for patches: ${PREV:-none}"
+          DELTA_ARGS=()
+          CHECK_ARGS=()
+          for M in $PREV; do
+            mkdir -p "prev/$M"
+            if ! gh release download "desktop-v$M" --repo "$GITHUB_REPOSITORY" --pattern '*-portable.zip' --dir "prev/$M"; then
+              echo "desktop-v$M has no portable zip; no patch from it"; continue
+            fi
+            7z x -y -o"prev/$M/tree" prev/$M/*-portable.zip > /dev/null
+            OUT="dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-from-${M}.smfxd"
+            python fix/ci/desktop_update.py delta "prev/$M/tree/SimpMusic Fix" "$APP" "$M" "$FIX_NUMBER" "$OUT" | tee "delta-$M.log" | tail -1
+            DELTA_ARGS+=(--delta "$M" "$OUT" "prev/$M/tree/SimpMusic Fix")
+            CHECK_ARGS+=("$OUT" "prev/$M/tree/SimpMusic Fix")
+          done
+          python fix/ci/desktop_update.py manifest "$APP" "$FIX_NUMBER" "$(git rev-parse --short HEAD)" "$ZIP" "$MSI" dist/desktop-update.json "${DELTA_ARGS[@]}"
+          SIG=-
+          if [ -n "$DESKTOP_UPDATE_KEY" ]; then
+            python fix/ci/desktop_update.py sign dist/desktop-update.json dist/desktop-update.json.sig
+            python fix/ci/desktop_update.py verify dist/desktop-update.json dist/desktop-update.json.sig "$(cat fix/desktop-update-public-key.txt)"
+            SIG=dist/desktop-update.json.sig
+          else
+            echo "::warning::No DESKTOP_UPDATE_KEY secret: the manifest is unsigned. The app ignores this release for in-app updates until desktop-update.json.sig is attached (workflow desktop-sign.yml)."
+          fi
+          CP="kotlinx-serialization-json-jvm.jar;kotlinx-serialization-core-jvm.jar"
+          java -Xmx768m -cp "desktop-check.jar;$CP" DesktopUpdateCheckKt dist/desktop-update.json "$SIG" "$ZIP" "${CHECK_ARGS[@]}"
+          # The real helper (Windows PowerShell 5.1) on a copy of the newest previous release: swap, then a failed swap rolled back.
+          set -- $PREV
+          if [ -n "$1" ]; then
+            M=$1
+            for MODE in ok corrupt; do
+              R="$PWD/helpertest-$MODE/SimpMusic Fix"
+              rm -rf "helpertest-$MODE"; mkdir -p "helpertest-$MODE"
+              cp -r "prev/$M/tree/SimpMusic Fix" "$R"
+              java -cp "desktop-check.jar;$CP" DesktopUpdateCheckKt stage dist/desktop-update.json "dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-from-${M}.smfxd" "$R"
+              printf '@echo off\r\necho started> "%%~dp0.update\\started-%s.txt"\r\n' "$FIX_NUMBER" > "$R/fake.cmd"
+              if [ "$MODE" = corrupt ]; then f=$(ls "$R/.update/stage/app/"*.cfg | head -1); echo "# changed" >> "$f"; fi
+              WR=$(cygpath -w "$R")
+              powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$WR\.update\apply-update.ps1" -AppPid 999999 -Root "$WR" -Number "$FIX_NUMBER" -Exe "$WR\fake.cmd" || true
+              cat "$R/.update/helper.log"; cat "$R/.update/result.txt"
+              if [ "$MODE" = ok ]; then
+                java -cp "desktop-check.jar;$CP" DesktopUpdateCheckKt tree "$R" dist/desktop-update.json
+                grep -q "^.*ok desktop-v${FIX_NUMBER}" "$R/.update/result.txt"
+              else
+                java -cp "desktop-check.jar;$CP" DesktopUpdateCheckKt tree "$R" "prev/$M/tree/SimpMusic Fix"
+                grep -q "failed" "$R/.update/result.txt"
+              fi
+            done
+          fi
+          (cd dist && sha256sum * > SHA256SUMS.txt.new && grep -v ' SHA256SUMS.txt$' SHA256SUMS.txt.new > SHA256SUMS.txt; rm SHA256SUMS.txt.new; cat SHA256SUMS.txt)
           ls -la dist
 
       - uses: actions/upload-artifact@v5
@@ -175,6 +266,10 @@ jobs:
             echo "Proxy: Settings › Proxy (HTTP or SOCKS5, optional username/password). Every connection the app makes uses it, playback included. \"Paste proxy link\" accepts tg://socks, https://t.me/socks, socks5:// and http:// links; \"Test connection\" checks YouTube Music through it."
             echo
             echo "Sign-in: this computer gets its own Google sign-in (Log in › \"Sign in with Google in a private window\"); nothing is copied from the phone. Revoke it any time at Google Account › Security › Your devices. Sign-ins are stored DPAPI-encrypted for your Windows user; the plaintext ytdlp-cookie.txt is no longer written. Details: docs/linking-security.md."
+            echo
+            echo "In-app updates (from desktop-v8): Settings › Check for update, and a check at start (Settings › Auto check for update). The app downloads only a small patch made from your installed version (SimpMusic-Fix-Desktop-${FIX_NUMBER}-from-<N>.smfxd), checks the signed manifest (desktop-update.json + .sig, Ed25519) and every file's SHA-256, closes, swaps the files, reopens; the old files stay as a rollback copy in <app folder>\\.update\\rollback and are put back automatically if anything fails. Falls back to the full zip when no patch fits. Uses Settings › Proxy. Versions before desktop-v8 have no updater: install desktop-v8 once by hand (MSI over the old one, or a fresh portable folder)."
+            echo
+            echo "Sign-in: Log in › choose the browser for the private window (Auto, Edge, Chrome, Brave, Vivaldi, Opera, Chromium or Browse… for any .exe), or \"Sign in with Lemon\" (Lemon 0.4.12+ signs in and hands the YouTube sign-in over 127.0.0.1, encrypted with a one-time code; docs/lemon-handoff.md)."
             echo
             echo "Android updates are not affected: this release is not marked Latest."
             echo

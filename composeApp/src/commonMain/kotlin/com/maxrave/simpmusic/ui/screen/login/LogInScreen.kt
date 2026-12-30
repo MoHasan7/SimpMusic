@@ -227,6 +227,15 @@ fun LoginScreen(
                     onFailed = { message -> viewModel.makeToast(message) },
                     stillSignedIn = { settingsViewModel.fixYouTubeCookieStillWorks() },
                 )
+                // SimpMusic Fix: or let Lemon sign in and hand the sign-in over on this computer (SMLH1).
+                com.maxrave.simpmusic.fix.signin.FixLemonSignInCard(
+                    addAccount = { cookies -> settingsViewModel.addAccount(cookies.cookie, cookies.netscapeCookie) },
+                    onSignedIn = {
+                        viewModel.makeToast(getString(Res.string.login_success))
+                        navController.navigateUp()
+                    },
+                    onFailed = { message -> viewModel.makeToast(message) },
+                )
                 if (!desktopState.loading && desktopState.profiles.isEmpty() && desktopState.error == null) {
                     // No browser found: retain the exact existing guide text and blog button.
                     PlatformWebView(state, Config.LOG_IN_URL, aboveContent = {}, clearCookies = false, onPageFinished = {})

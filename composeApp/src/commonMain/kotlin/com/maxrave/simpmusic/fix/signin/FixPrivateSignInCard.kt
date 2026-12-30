@@ -2,14 +2,15 @@
  * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
  *
  * The desktop log-in screen's first card: "Sign in with Google in a private window" (see
- * FixDesktopSignIn / PrivateWindowSignIn). Shown only when the desktop registered an implementation
- * and a Chromium-based browser was found.
+ * FixDesktopSignIn / PrivateWindowSignIn), with the browser picker (Auto / found browsers / Browse…).
+ * Shown only when the desktop registered an implementation.
  */
 
 package com.maxrave.simpmusic.fix.signin
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,10 +20,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,6 +47,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun FixPrivateSignInCard(
@@ -55,8 +60,19 @@ fun FixPrivateSignInCard(
     stillSignedIn: (suspend () -> Boolean)? = null,
 ) {
     val impl = FixDesktopSignIn.impl ?: return
-    val browser = remember { impl.browserName() } ?: return
     val scope = rememberCoroutineScope()
+    // Browser picker: Auto (Edge, then Chrome), any Chromium-based browser found, or Browse… for an .exe.
+    var options by remember { mutableStateOf(listOf<SignInBrowserOption>()) }
+    var choice by remember { mutableStateOf(impl.browserChoice()) }
+    var browserLabel by remember { mutableStateOf<String?>(null) }
+    var menuOpen by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) {
+            options = impl.browserOptions()
+            browserLabel = impl.browserName()
+        }
+    }
+    val browser = browserLabel ?: FixText.t("the browser", "مرورگر")
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<String?>(null) }
     val proxyNotice = remember { impl.proxyNotice() }
@@ -89,6 +105,33 @@ fun FixPrivateSignInCard(
                 ),
             style = typo().bodySmall,
         )
+        Box {
+            TextButton(onClick = { menuOpen = true }, enabled = !busy) {
+                Text(
+                    FixText.t("Browser: ", "مرورگر: ") + (browserLabel ?: FixText.t("none found — choose one", "پیدا نشد — یکی را انتخاب کنید")) + " ▾",
+                    style = typo().bodySmall,
+                )
+            }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                options.forEach { opt ->
+                    DropdownMenuItem(
+                        text = { Text((if (opt.id == choice) "✓ " else "   ") + opt.label, style = typo().bodySmall) },
+                        onClick = {
+                            menuOpen = false
+                            if (impl.chooseBrowser(opt.id)) {
+                                choice = impl.browserChoice()
+                                scope.launch {
+                                    withContext(Dispatchers.IO) {
+                                        options = impl.browserOptions()
+                                        browserLabel = impl.browserName()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
         proxyNotice?.let { Text(text = it, style = typo().bodySmall, color = MaterialTheme.colorScheme.error) }
         status?.let { Text(text = it, style = typo().bodySmall, color = MaterialTheme.colorScheme.primary) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -96,7 +139,7 @@ fun FixPrivateSignInCard(
                 CircularProgressIndicator(Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
                 TextButton(onClick = { impl.cancel() }) { Text(FixText.t("Cancel", "لغو")) }
             } else {
-                Button(onClick = {
+                Button(enabled = browserLabel != null, onClick = {
                     busy = true
                     status = null
                     scope.launch {

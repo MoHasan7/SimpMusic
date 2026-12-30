@@ -3,8 +3,9 @@
  *
  * Desktop "Sign in with Google in a private window": a separate Google session for this computer.
  *
- * 1. A brand-new, empty browser profile is made in ~/.simpmusic/signin-tmp/<random> and Microsoft Edge
- *    (or Chrome / Brave / Chromium) opens Google's sign-in page in it, through the app's own proxy.
+ * 1. A brand-new, empty browser profile is made in ~/.simpmusic/signin-tmp/<random> and the browser
+ *    chosen on the card (Auto = Microsoft Edge, then Chrome, then Brave; or Vivaldi / Opera / Chromium /
+ *    any picked .exe, see SignInBrowsers) opens Google's sign-in page in it, through the app's own proxy.
  *    The user signs in there, in a real browser: Google sees a normal "Edge on Windows" sign-in, which
  *    then has its own entry in Google Account > Security > Your devices and can be signed out there
  *    without touching the phone.
@@ -159,24 +160,28 @@ object PrivateWindowSignIn : DesktopSignIn {
         FixDesktopSignIn.impl = this
     }
 
-    private fun browser(): Pair<String, File>? {
-        val os = System.getProperty("os.name").orEmpty().lowercase()
-        val candidates = mutableListOf<Pair<String, File>>()
-        if (os.contains("win")) {
-            val roots = listOfNotNull(System.getenv("ProgramFiles(x86)"), System.getenv("ProgramFiles"), System.getenv("LOCALAPPDATA"))
-            for (root in roots) candidates += "Microsoft Edge" to File(root, "Microsoft\\Edge\\Application\\msedge.exe")
-            for (root in roots) candidates += "Google Chrome" to File(root, "Google\\Chrome\\Application\\chrome.exe")
-            for (root in roots) candidates += "Brave" to File(root, "BraveSoftware\\Brave-Browser\\Application\\brave.exe")
-        } else if (os.contains("mac")) {
-            candidates += "Google Chrome" to File("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
-            candidates += "Microsoft Edge" to File("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")
-            candidates += "Brave" to File("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")
-        } else {
-            for (name in listOf("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "brave-browser")) {
-                System.getenv("PATH").orEmpty().split(File.pathSeparator).forEach { dir -> candidates += name to File(dir, name) }
-            }
+    private fun browser(): Pair<String, File>? = SignInBrowsers.effective()?.let { it.name to File(it.path) }
+
+    override fun browserOptions(): List<SignInBrowserOption> {
+        val auto = SignInBrowsers.auto()
+        val list = mutableListOf(SignInBrowserOption(SignInBrowsers.AUTO, FixText.t("Auto", "خودکار") + (auto?.let { " (${it.name})" } ?: "")))
+        SignInBrowsers.detected(refresh = true).forEach { list += SignInBrowserOption(it.id, it.name) }
+        SignInBrowsers.customPath()?.let { list += SignInBrowserOption("custom", File(it).name) }
+        list += SignInBrowserOption("browse", FixText.t("Browse…", "انتخاب فایل…"))
+        return list
+    }
+
+    override fun browserChoice(): String = SignInBrowsers.choice()
+
+    override fun chooseBrowser(id: String): Boolean {
+        if (id == "browse") {
+            val f = SignInBrowsers.browseForExe() ?: return false
+            SignInBrowsers.chooseCustom(f)
+            return true
         }
-        return candidates.firstOrNull { it.second.isFile && it.second.canExecute() }
+        if (id == SignInBrowsers.choice()) return false
+        SignInBrowsers.choose(id)
+        return true
     }
 
     override fun browserName(): String? = browser()?.first
@@ -189,7 +194,8 @@ object PrivateWindowSignIn : DesktopSignIn {
     override suspend fun signIn(onStatus: (String) -> Unit): BrowserCookies? =
         withContext(Dispatchers.IO) {
             cancelled = false
-            val (name, exe) = browser() ?: throw IllegalStateException("No Chromium-based browser (Edge, Chrome, Brave) found")
+            val (name, exe) = browser() ?: throw IllegalStateException("No Chromium-based browser found (Edge, Chrome, Brave, Vivaldi, Opera, Chromium); pick one with Browse…")
+            if (!exe.isFile) throw IllegalStateException("$name is no longer at the saved place; pick it again")
             val base = File(System.getProperty("user.home"), ".simpmusic/signin-tmp")
             // A profile left by a crash still holds a signed-in Google session: remove it first.
             base.listFiles()?.forEach { deleteTree(it) }
@@ -216,7 +222,7 @@ object PrivateWindowSignIn : DesktopSignIn {
                     proxyNotice()?.let { onStatus(it) }
                 }
                 args += Config.LOG_IN_URL
-                Logger.i(TAG, "opening $name with a temporary profile (proxy=${AppNetwork.current.proxy?.kind})")
+                Logger.i(TAG, "opening $name (${exe.name}) with a temporary profile (proxy=${AppNetwork.current.proxy?.kind}, choice=${SignInBrowsers.choice()})")
                 val proc =
                     ProcessBuilder(args)
                         .redirectOutput(ProcessBuilder.Redirect.DISCARD)
@@ -238,7 +244,9 @@ object PrivateWindowSignIn : DesktopSignIn {
                 val found =
                     withTimeoutOrNull(SIGN_IN_TIMEOUT_MS) {
                         var cookies: List<CdpCookie>? = null
-                        while (proc.isAlive && !cancelled) {
+                        // Opera's opera.exe (and other launchers) hands off to the real browser and exits,
+                        // so the window counts as open while its DevTools port answers.
+                        while ((proc.isAlive || portOpen(port)) && !cancelled) {
                             val now = readCookies(ws)
                             if (now != null && now.any { it.name == "SAPISID" && it.domain.trimStart('.').endsWith("youtube.com") }) {
                                 onStatus(FixText.t("Signed in. Finishing…", "وارد شدید. در حال تمام کردن…"))
@@ -274,8 +282,11 @@ object PrivateWindowSignIn : DesktopSignIn {
         proc: Process,
     ): Int? {
         val file = File(dir, "DevToolsActivePort")
-        repeat(100) {
-            if (!proc.isAlive) return null
+        var deadAt = -1
+        repeat(150) { i ->
+            // A launcher exits right away; give the real browser 10 s more to write the port file.
+            if (!proc.isAlive && deadAt < 0) deadAt = i
+            if (deadAt >= 0 && i - deadAt > 50) return null
             if (file.isFile) {
                 file.readLines().firstOrNull()?.trim()?.toIntOrNull()?.let { return it }
             }
@@ -364,29 +375,10 @@ object PrivateWindowSignIn : DesktopSignIn {
         }
     }
 
-    private fun toBrowserCookies(all: List<CdpCookie>): BrowserCookies {
-        fun host(c: CdpCookie) = c.domain.trimStart('.').lowercase()
-        val youtube = all.filter { host(it) == "youtube.com" || host(it).endsWith(".youtube.com") }
-        // music.youtube.com requests carry the .youtube.com cookies; a host-only cookie for another
-        // subdomain (www.youtube.com) is left out, and the first of two same-named cookies wins.
-        val header =
-            youtube
-                .filter { host(it) == "youtube.com" || host(it) == "music.youtube.com" }
-                .distinctBy { it.name }
-                .joinToString("; ") { "${it.name}=${it.value}" }
-        val netscape =
-            buildString {
-                append("# Netscape HTTP Cookie File\n")
-                all
-                    .filter { val h = host(it); h.endsWith("youtube.com") || h.endsWith("google.com") }
-                    .forEach { c ->
-                        val sub = if (c.domain.startsWith(".")) "TRUE" else "FALSE"
-                        val exp = if (c.expires > 0) c.expires else 0
-                        append("${c.domain}\t$sub\t${c.path}\t${if (c.secure) "TRUE" else "FALSE"}\t$exp\t${c.name}\t${c.value}\n")
-                    }
-            }
-        return BrowserCookies(cookie = header, netscapeCookie = netscape)
-    }
+    private fun toBrowserCookies(all: List<CdpCookie>): BrowserCookies =
+        com.maxrave.simpmusic.fix.signin.toBrowserCookies(
+            all.map { HandoffCookie(it.name, it.value, it.domain, it.path, it.secure, httpOnly = false, expires = it.expires) },
+        )
 
     private fun kill(p: Process) {
         runCatching {

@@ -287,6 +287,11 @@ fun runDesktopApp(args: Array<String> = emptyArray()) {
     VersionManager.initialize()
     // SimpMusic Fix: "Sign in with Google in a private window" on the log-in screen.
     com.maxrave.simpmusic.fix.signin.PrivateWindowSignIn.install()
+    // SimpMusic Fix: "Sign in with Lemon" (one-time encrypted handoff on 127.0.0.1, docs/lemon-handoff.md).
+    com.maxrave.simpmusic.fix.signin.LemonHandoffReceiver.install()
+    // SimpMusic Fix: in-app updates from desktop-v* releases (signed manifest + small patches, docs/desktop-updates.md).
+    runCatching { com.maxrave.simpmusic.fix.update.DesktopFixUpdater.install() }
+        .onFailure { com.maxrave.logger.Logger.e("Fix/Update", "desktop updater install failed: ${it.message}") }
     configLastfm(BuildKonfig.lastfmApiKey, BuildKonfig.lastfmSecret)
     if (BuildKonfig.sentryDsn.isNotEmpty()) {
         val installationId = machineId()

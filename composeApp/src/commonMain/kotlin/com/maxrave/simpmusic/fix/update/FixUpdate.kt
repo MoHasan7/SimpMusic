@@ -92,10 +92,24 @@ sealed interface FixDownloadState {
     ) : FixDownloadState
 }
 
-/** The platform half (Android only). Desktop and iOS have none, and keep the upstream check. */
+/**
+ * The platform half: Android (APK + PackageInstaller) and, from desktop-v8, Windows (app folder
+ * swapped by a helper after the app exits; DesktopFixUpdater). iOS has none and keeps the upstream check.
+ */
 interface FixUpdater {
-    /** This build's run number: versionCode - 100000. */
+    /** This build's run number: versionCode - 100000 on Android, the desktop-vN number on Windows. */
     val currentRun: Int
+
+    /** How a build is named in the dialogs: "fix-34", "desktop-v8". */
+    fun buildName(run: Int): String = "fix-$run"
+
+    /** Line under the download progress bar. */
+    val downloadNote: String
+        get() = "Then it installs here; Android may ask you to confirm once. Your sign-ins and library stay."
+
+    /** Line under the "Installing…" bar. */
+    val installNote: String
+        get() = "The app closes by itself when Android swaps in the new version. Your sign-ins and library stay."
 
     /** The fork's latest release, or null when it has no APK attached. */
     suspend fun latestRelease(): Result<FixRelease?>
@@ -154,7 +168,7 @@ object FixUpdate {
         )
         _note.value =
             if (release.delta != null) {
-                "Patch from your fix-${release.delta.baseRun}: ${formatMb(release.delta.patchSize)} instead of ${formatMb(release.apkSize)}"
+                "Patch from your ${u.buildName(release.delta.baseRun)}: ${formatMb(release.delta.patchSize)} instead of ${formatMb(release.apkSize)}"
             } else {
                 release.fullReason
             }
@@ -176,7 +190,7 @@ object FixUpdate {
                     )
                 result
                     .onSuccess {
-                        Logger.i(UPDATE_TAG, "update to fix-${release.runNumber} handed to Android")
+                        Logger.i(UPDATE_TAG, "update to ${u.buildName(release.runNumber)} handed to the installer")
                         _state.value = FixDownloadState.Idle
                     }.onFailure {
                         if (it is kotlinx.coroutines.CancellationException) {
@@ -241,7 +255,7 @@ fun FixUpdateProgressDialog() {
                         val note by FixUpdate.note.collectAsStateWithLifecycle()
                         note?.let { Text(it, style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp)) }
                         Text(
-                            "Then it installs here; Android may ask you to confirm once. Your sign-ins and library stay.",
+                            FixUpdate.updater?.downloadNote ?: "",
                             style = typo().bodySmall,
                             modifier = Modifier.padding(top = 8.dp),
                         )
@@ -266,7 +280,7 @@ fun FixUpdateProgressDialog() {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                         Text(s.stage, style = typo().bodySmall, modifier = Modifier.padding(top = 8.dp))
                         Text(
-                            "The app closes by itself when Android swaps in the new version. Your sign-ins and library stay.",
+                            FixUpdate.updater?.installNote ?: "",
                             style = typo().bodySmall,
                             modifier = Modifier.padding(top = 8.dp),
                         )

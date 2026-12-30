@@ -1,0 +1,51 @@
+# Attaches the Ed25519 signature of a desktop release's desktop-update.json (made outside GitHub with
+# the release signing key, which is never stored in this repository) to that release as
+# desktop-update.json.sig. The signature is public data; it is checked against the public key in
+# fix/desktop-update-public-key.txt (the same key the app embeds) before it is uploaded, so a wrong
+# signature never reaches the release. Not needed when the repo secret DESKTOP_UPDATE_KEY exists:
+# build-desktop.yml then signs by itself.
+name: Sign a SimpMusic Fix Desktop release
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. desktop-v8"
+        required: true
+        type: string
+      signature:
+        description: "Base64 Ed25519 signature of that release's desktop-update.json"
+        required: true
+        type: string
+      manifest_sha256:
+        description: "SHA-256 of the desktop-update.json that was signed"
+        required: true
+        type: string
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          sparse-checkout: |
+            fix
+      - name: Check and attach the signature
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          SIG: ${{ inputs.signature }}
+          WANT: ${{ inputs.manifest_sha256 }}
+        run: |
+          set -e
+          case "$TAG" in desktop-v[0-9]*) ;; *) echo "not a desktop tag"; exit 1;; esac
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern desktop-update.json --dir m
+          echo "$(sha256sum m/desktop-update.json | cut -d' ' -f1)  (want $WANT)"
+          test "$(sha256sum m/desktop-update.json | cut -d' ' -f1)" = "$WANT"
+          python3 -m pip install --quiet cryptography
+          printf '%s\n' "$SIG" > desktop-update.json.sig
+          python3 fix/ci/desktop_update.py verify m/desktop-update.json desktop-update.json.sig "$(cat fix/desktop-update-public-key.txt)"
+          gh release upload "$TAG" desktop-update.json.sig --repo "$GITHUB_REPOSITORY" --clobber
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          echo "Latest release is still:"; gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name

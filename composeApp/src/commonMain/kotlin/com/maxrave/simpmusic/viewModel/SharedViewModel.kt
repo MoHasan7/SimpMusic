@@ -1843,7 +1843,7 @@ class SharedViewModel(
             )
             com.maxrave.logger.Logger.i(
                 tag,
-                "checking ${com.maxrave.simpmusic.fix.update.FIX_REPO} releases/latest (this build: fix-${updater.currentRun}, ${if (manual) "by hand" else "automatic"})",
+                "checking ${com.maxrave.simpmusic.fix.update.FIX_REPO} releases (this build: ${updater.buildName(updater.currentRun)}, ${if (manual) "by hand" else "automatic"})",
             )
             updater
                 .latestRelease()
@@ -1854,7 +1854,7 @@ class SharedViewModel(
                         // Always a size line and a reason line: patch or full download, and why.
                         val reasonLine =
                             if (release.delta != null) {
-                                "Patch: made from your installed fix-${release.delta.baseRun} (its sha256 matches), the full app is ${mb(release.apkSize)}"
+                                "Patch: made from your installed ${updater.buildName(release.delta.baseRun)}, the full app is ${mb(release.apkSize)}"
                             } else {
                                 release.fullReason ?: "Full download: no reason recorded"
                             }
@@ -1875,8 +1875,8 @@ class SharedViewModel(
                                 body = if (sizeLine.isEmpty()) release.body else "$sizeLine\n\n${release.body}",
                             )
                     } else {
-                        com.maxrave.logger.Logger.i(tag, "up to date (latest: ${release?.tag ?: "none"}, this build: fix-${updater.currentRun})")
-                        if (manual) makeToast("SimpMusic Fix is up to date (build ${updater.currentRun})")
+                        com.maxrave.logger.Logger.i(tag, "up to date (latest: ${release?.tag ?: "none"}, this build: ${updater.buildName(updater.currentRun)})")
+                        if (manual) makeToast("SimpMusic Fix is up to date (${updater.buildName(updater.currentRun)})")
                     }
                 }.onFailure {
                     com.maxrave.logger.Logger.w(tag, "update check failed: ${it::class.simpleName}: ${it.message}")
