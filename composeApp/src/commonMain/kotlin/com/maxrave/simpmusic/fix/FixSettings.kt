@@ -131,6 +131,8 @@ fun FixSettingsGroup(navController: NavController) {
             ),
         )
         com.maxrave.simpmusic.fix.recognize.FixTranscribeSetting()
+        // Likes synced with YouTube / YouTube Music, and continuity with the paired device.
+        com.maxrave.simpmusic.fix.likes.FixLikesAndDevicesSettings(dataStore)
         if (IslandSupport.available) {
             SettingItem(
                 title = "Dynamic Island",

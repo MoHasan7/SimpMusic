@@ -14,6 +14,10 @@ on:
         description: "Publish as a GitHub Release (desktop-v<run>)"
         type: boolean
         default: true
+      number:
+        description: "Release number (tag desktop-vN, MSI version 2.9.N). Empty = this run's number."
+        type: string
+        default: ""
 
 jobs:
   windows:
@@ -21,6 +25,8 @@ jobs:
     timeout-minutes: 150
     permissions:
       contents: write
+    env:
+      FIX_NUMBER: ${{ inputs.number != '' && inputs.number || github.run_number }}
     defaults:
       run:
         shell: bash
@@ -79,7 +85,7 @@ jobs:
           sed -i 's|^            packageName = "SimpMusic"$|            packageName = "SimpMusic Fix"|' "$F"
           # Windows: per-user MSI (no admin), Start menu + desktop shortcut, a fixed upgrade id so a newer
           # MSI replaces the older one, and a version that grows with every run (MSI needs a.b.c numbers).
-          sed -i "s|^                iconFile.set(rootDir.resolve(\"composeApp/icon/circle_app_icon.ico\"))$|&\n                packageVersion = \"2.9.${GITHUB_RUN_NUMBER}\"\n                menuGroup = \"SimpMusic Fix\"\n                perUserInstall = true\n                shortcut = true\n                dirChooser = true\n                upgradeUuid = \"6f1c2a8e-5b7d-4d2e-9a43-3c1f0e9b7d21\"|" "$F"
+          sed -i "s|^                iconFile.set(rootDir.resolve(\"composeApp/icon/circle_app_icon.ico\"))$|&\n                packageVersion = \"2.9.${FIX_NUMBER}\"\n                menuGroup = \"SimpMusic Fix\"\n                perUserInstall = true\n                shortcut = true\n                dirChooser = true\n                upgradeUuid = \"6f1c2a8e-5b7d-4d2e-9a43-3c1f0e9b7d21\"|" "$F"
           # Same heap ceiling the upstream desktop release uses (conveyor.conf).
           sed -i 's|^        jvmArgs += "--add-opens=java.base/java.nio=ALL-UNNAMED"$|&\n        jvmArgs += "-Xmx512m"\n        jvmArgs += "-Dfile.encoding=UTF-8"|' "$F"
           grep -n -E 'packageName|packageVersion|menuGroup|perUserInstall|upgradeUuid|jvmArgs \+=' "$F"
@@ -141,8 +147,8 @@ jobs:
           # The bundled libmpv must be inside the app's resources, or nothing plays.
           find "$APP" -iname 'libmpv*.dll' | grep . 
           MSI=$(ls desktopApp/build/compose/binaries/main/msi/*.msi | head -1)
-          cp "$MSI" "dist/SimpMusic-Fix-Desktop-${GITHUB_RUN_NUMBER}-windows-x64.msi"
-          (cd "desktopApp/build/compose/binaries/main/app" && 7z a -tzip -mx=7 "$GITHUB_WORKSPACE/dist/SimpMusic-Fix-Desktop-${GITHUB_RUN_NUMBER}-windows-x64-portable.zip" "SimpMusic Fix" > /dev/null)
+          cp "$MSI" "dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64.msi"
+          (cd "desktopApp/build/compose/binaries/main/app" && 7z a -tzip -mx=7 "$GITHUB_WORKSPACE/dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64-portable.zip" "SimpMusic Fix" > /dev/null)
           (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -la dist
 
@@ -157,7 +163,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="desktop-v${GITHUB_RUN_NUMBER}"
+          TAG="desktop-v${FIX_NUMBER}"
           {
             echo "SimpMusic Fix for Windows 10/11 (x64), built from $(git rev-parse --short HEAD)."
             echo
@@ -178,6 +184,6 @@ jobs:
             echo '```'
           } > notes.md
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "SimpMusic Fix Desktop ${GITHUB_RUN_NUMBER} (Windows)" --notes-file notes.md --latest=false
+            --title "SimpMusic Fix Desktop ${FIX_NUMBER} (Windows)" --notes-file notes.md --latest=false
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
           echo "Latest release is still:"; gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name

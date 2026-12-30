@@ -1,0 +1,166 @@
+{
+ "contents": {
+  "singleColumnMusicWatchNextResultsRenderer": {
+   "tabbedRenderer": {
+    "watchNextTabbedResultsRenderer": {
+     "tabs": [
+      {
+       "tabRenderer": {
+        "content": {
+         "musicQueueRenderer": {
+          "content": {
+           "playlistPanelRenderer": {
+            "contents": [
+             {
+              "playlistPanelVideoWrapperRenderer": {
+               "primaryRenderer": {
+                "playlistPanelVideoRenderer": {
+                 "title": {
+                  "runs": [
+                   {
+                    "text": "Amiga Mía"
+                   }
+                  ]
+                 },
+                 "videoId": "SONG0000001",
+                 "navigationEndpoint": {
+                  "watchEndpoint": {
+                   "videoId": "SONG0000001",
+                   "watchEndpointMusicSupportedConfigs": {
+                    "watchEndpointMusicConfig": {
+                     "musicVideoType": "MUSIC_VIDEO_TYPE_ATV"
+                    }
+                   }
+                  }
+                 },
+                 "menu": {
+                  "menuRenderer": {
+                   "items": [
+                    {
+                     "menuNavigationItemRenderer": {
+                      "text": {
+                       "runs": [
+                        {
+                         "text": "Start radio"
+                        }
+                       ]
+                      }
+                     }
+                    },
+                    {
+                     "toggleMenuServiceItemRenderer": {
+                      "defaultText": {
+                       "runs": [
+                        {
+                         "text": "Remove from liked songs"
+                        }
+                       ]
+                      },
+                      "defaultServiceEndpoint": {
+                       "likeEndpoint": {
+                        "status": "INDIFFERENT",
+                        "target": {
+                         "videoId": "SONG0000001"
+                        }
+                       }
+                      },
+                      "toggledServiceEndpoint": {
+                       "likeEndpoint": {
+                        "status": "INDIFFERENT",
+                        "target": {
+                         "videoId": "SONG0000001"
+                        }
+                       }
+                      }
+                     }
+                    }
+                   ]
+                  }
+                 }
+                }
+               },
+               "counterpart": [
+                {
+                 "counterpartRenderer": {
+                  "playlistPanelVideoRenderer": {
+                   "title": {
+                    "runs": [
+                     {
+                      "text": "Amiga Mía (Videoclip)"
+                     }
+                    ]
+                   },
+                   "videoId": "VIDEO000001",
+                   "navigationEndpoint": {
+                    "watchEndpoint": {
+                     "videoId": "VIDEO000001",
+                     "watchEndpointMusicSupportedConfigs": {
+                      "watchEndpointMusicConfig": {
+                       "musicVideoType": "MUSIC_VIDEO_TYPE_OMV"
+                      }
+                     }
+                    }
+                   },
+                   "menu": {
+                    "menuRenderer": {
+                     "items": [
+                      {
+                       "menuNavigationItemRenderer": {
+                        "text": {
+                         "runs": [
+                          {
+                           "text": "Start radio"
+                          }
+                         ]
+                        }
+                       }
+                      },
+                      {
+                       "toggleMenuServiceItemRenderer": {
+                        "defaultText": {
+                         "runs": [
+                          {
+                           "text": "Add to liked songs"
+                          }
+                         ]
+                        },
+                        "defaultServiceEndpoint": {
+                         "likeEndpoint": {
+                          "status": "LIKE",
+                          "target": {
+                           "videoId": "VIDEO000001"
+                          }
+                         }
+                        },
+                        "toggledServiceEndpoint": {
+                         "likeEndpoint": {
+                          "status": "INDIFFERENT",
+                          "target": {
+                           "videoId": "VIDEO000001"
+                          }
+                         }
+                        }
+                       }
+                      }
+                     ]
+                    }
+                   }
+                  }
+                 }
+                }
+               ]
+              }
+             }
+            ]
+           }
+          }
+         }
+        }
+       }
+      }
+     ]
+    }
+   }
+  }
+ }
+}

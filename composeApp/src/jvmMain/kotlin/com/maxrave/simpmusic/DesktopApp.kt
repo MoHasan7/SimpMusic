@@ -362,6 +362,12 @@ fun runDesktopApp(args: Array<String> = emptyArray()) {
 
     // Library sync (#2663): reopens the server for paired phones. Off the startup path: it binds a port.
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch { getKoin().get<LibrarySyncHostRepository>().start() }
+    // SimpMusic Fix: likes synced with the signed-in YouTube account (same code as Android, own scheduler),
+    // and now playing / continue / remote control for the paired phone (same Wi-Fi, paired channel).
+    runCatching { com.maxrave.simpmusic.fix.likes.DesktopLikesScheduler.install() }
+        .onFailure { com.maxrave.logger.Logger.e("Fix/Likes", "install failed: ${it.message}") }
+    runCatching { com.maxrave.simpmusic.fix.continuity.Continuity.install(isComputer = true) }
+        .onFailure { com.maxrave.logger.Logger.e("Fix/Continuity", "install failed: ${it.message}") }
 
     val sharedViewModel = getKoin().get<SharedViewModel>()
     if (sharedViewModel.shouldCheckForUpdate()) {

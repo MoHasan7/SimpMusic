@@ -1,0 +1,317 @@
+diff --git a/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt b/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt
+index bd671f8..4b9d5bf 100644
+--- a/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt
++++ b/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt
+@@ -99,6 +99,13 @@ internal class LibrarySyncPhoneRepositoryImpl(
+     private var pendingHost: String? = null
+ 
+     init {
++        // SimpMusic Fix (continuity): the app's now-playing / remote messages ride the paired channel.
++        com.maxrave.domain.utils.FixRemoteHook.phoneCall = { body, timeoutMs -> fixRemote(body, timeoutMs) }
++        com.maxrave.domain.utils.FixRemoteHook.pairedPeer = {
++            prefs.current().desktop?.takeIf { it.signOutPendingSince == null }?.let {
++                com.maxrave.domain.utils.FixRemotePeer(it.desktopId, it.name, it.os, prefs.deviceId())
++            }
++        }
+         scope.launch {
+             prefs.state.collect { saved ->
+                 _state.update { state ->
+@@ -388,6 +395,47 @@ internal class LibrarySyncPhoneRepositoryImpl(
+         }
+     }
+ 
++    // ===== SimpMusic Fix: continuity =====
++
++    // Where the computer answered last; found again (knock, probe, sweep) only after a failure.
++    @Volatile
++    private var remoteAt: LocatedDesktop? = null
++
++    private suspend fun fixRemote(
++        body: ByteArray,
++        timeoutMs: Long,
++    ): com.maxrave.domain.utils.FixRemoteResult {
++        val r = com.maxrave.domain.utils.FixRemoteResult
++        val desktop = prefs.current().desktop ?: return r.error(r.NOT_PAIRED)
++        // Nothing goes to a computer whose session the user is ending.
++        if (desktop.signOutPendingSince != null) return r.error(r.NOT_PAIRED)
++        if (!hasLocalNetwork()) return r.error(r.NO_PERMISSION)
++        val target = desktop.toTarget()
++        for (attempt in 0..1) {
++            val at =
++                remoteAt ?: try {
++                    client.locate(target)
++                } catch (e: Exception) {
++                    if (e is CancellationException) throw e
++                    null
++                } ?: return r.error(r.UNREACHABLE)
++            if (at.revoked) {
++                remoteAt = null
++                return r.error(r.REVOKED)
++            }
++            remoteAt = at
++            try {
++                return r.ok(client.remote(target, at, body, timeoutMs))
++            } catch (e: PairedSyncException) {
++                remoteAt = null
++                Logger.w(TAG, "continuity message failed: ${e.kind} ${e.detail}")
++                if (e.kind == PairedSyncException.Kind.REFUSED) return r.error(r.REFUSED)
++                if (attempt == 1) return r.error(r.UNREACHABLE)
++            }
++        }
++        return r.error(r.UNREACHABLE)
++    }
++
+     // ===== Helpers =====
+ 
+     private suspend fun PairedDesktop.toTarget() =
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+index dc602b8..e06675b 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+@@ -28,6 +28,7 @@ import com.maxrave.common.MERGING_DATA_TYPE
+ import com.maxrave.data.db.datasource.LocalDataSource
+ import com.maxrave.data.extension.getFullDataFromDB
+ import com.maxrave.data.mapping.toListTrack
++import com.maxrave.data.mapping.toTrack
+ import com.maxrave.data.mapping.toYouTubeComment
+ import com.maxrave.data.mapping.toYouTubeCommentsPage
+ import com.maxrave.data.mapping.toSongItemForDownload
+@@ -755,6 +756,16 @@ internal class SongRepositoryImpl(
+             info
+         }
+ 
++    override suspend fun fixAccountHistory(limit: Int): List<Track>? =
++        withContext(Dispatchers.IO) {
++            if (dataStoreManager.loggedIn.first() != TRUE) return@withContext null
++            youTube
++                .getFixAccountHistory(limit)
++                .onFailure { Logger.e(TAG, "Fix/Continuity account history failed: ${it.message}") }
++                .getOrNull()
++                ?.map { it.toTrack() }
++        }
++
+     override suspend fun mirrorAccountLike(
+         videoId: String,
+         liked: Boolean,
+diff --git a/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt b/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt
+index c626266..575f34b 100644
+--- a/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt
++++ b/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt
+@@ -430,6 +430,17 @@ internal class LibrarySyncHostRepositoryImpl(
+         }
+     }
+ 
++    // ===== SimpMusic Fix: continuity (now playing / remote control), handled by the app =====
++
++    override suspend fun onRemote(
++        phoneId: String,
++        request: ByteArray,
++    ): ByteArray {
++        val phone = prefs.current().phones.firstOrNull { it.phoneId == phoneId } ?: return ByteArray(0)
++        val handle = com.maxrave.domain.utils.FixRemoteHook.onRequest ?: return ByteArray(0)
++        return handle(phoneId, phone.name, request)
++    }
++
+     override suspend fun acknowledgeRemoteSignOut() {
+         prefs.update { it.copy(remoteSignOut = null) }
+     }
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
+index 6b40d25..1d911d6 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
+@@ -216,6 +216,9 @@ interface SongRepository {
+     /** Fix: account like state of [mediaId] ("Video" prefix allowed) and its counterpart; null when signed out or on error. */
+     suspend fun getAccountLike(mediaId: String): com.maxrave.domain.utils.FixAccountLike?
+ 
++    /** Fix (continuity): newest songs in the account's YouTube Music history; null when signed out or on error. */
++    suspend fun fixAccountHistory(limit: Int): List<com.maxrave.domain.data.model.browse.album.Track>?
++
+     /** Fix: sets the local heart from the account, without calling FixLikeHook (no echo). */
+     suspend fun mirrorAccountLike(
+         videoId: String,
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixRemoteHook.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixRemoteHook.kt
+new file mode 100644
+index 0000000..0982b07
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixRemoteHook.kt
+@@ -0,0 +1,43 @@
++package com.maxrave.domain.utils
++
++/**
++ * SimpMusic Fix (continuity): seam between core's paired LAN channel (phone <-> computer, sealed
++ * with the per-phone key made at QR pairing) and the fork's continuity code (composeApp
++ * fix/continuity). Core only carries bytes; the app's messages add their own sequence numbers and
++ * nonces (replay protection) and decide what to do. No Google sign-in ever travels on it.
++ */
++object FixRemoteHook {
++    /** Computer: a message from a paired phone, opened with that phone's key; returns the reply body. */
++    var onRequest: (suspend (phoneId: String, phoneName: String, request: ByteArray) -> ByteArray)? = null
++
++    /** Phone: sends one message to the paired computer (set by core on Android). */
++    var phoneCall: (suspend (request: ByteArray, timeoutMs: Long) -> FixRemoteResult)? = null
++
++    /** Phone: the paired computer, null when not paired (set by core on Android). */
++    var pairedPeer: (suspend () -> FixRemotePeer?)? = null
++}
++
++data class FixRemotePeer(
++    val desktopId: String,
++    val name: String,
++    val os: String,
++    /** This phone's own id on the pairing. */
++    val phoneId: String,
++)
++
++class FixRemoteResult(
++    val reply: ByteArray?,
++    val error: String?,
++) {
++    companion object {
++        const val NOT_PAIRED = "not_paired"
++        const val NO_PERMISSION = "no_local_network_permission"
++        const val UNREACHABLE = "unreachable"
++        const val REFUSED = "refused"
++        const val REVOKED = "revoked"
++
++        fun ok(reply: ByteArray) = FixRemoteResult(reply, null)
++
++        fun error(kind: String) = FixRemoteResult(null, kind)
++    }
++}
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+index a46b1c6..a11558b 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+@@ -1271,6 +1271,29 @@ class YouTube {
+             FixLikeParser.parse(videoId, body).also { Logger.d("Fix/Likes", "next like info: $it") }
+         }
+ 
++    /**
++     * SimpMusic Fix (continuity): the newest songs in the signed-in account's YouTube Music history
++     * (FEmusic_history, "Today" first), as other devices reported them. Read-only.
++     */
++    suspend fun getFixAccountHistory(limit: Int): Result<List<SongItem>> =
++        runCatching {
++            val response = customQuery(browseId = "FEmusic_history", setLogin = true).getOrThrow()
++            response.contents
++                ?.singleColumnBrowseResultsRenderer
++                ?.tabs
++                ?.firstOrNull()
++                ?.tabRenderer
++                ?.content
++                ?.sectionListRenderer
++                ?.contents
++                .orEmpty()
++                .flatMap { section ->
++                    section.musicShelfRenderer?.contents.orEmpty().mapNotNull { content ->
++                        content.musicResponsiveListItemRenderer?.let { PlaylistPage.fromMusicResponsiveListItemRenderer(it) }
++                    }
++                }.take(limit)
++        }
++
+     suspend fun getSongInfo(videoId: String): Result<SongInfo> =
+         runCatching {
+             val ytNext = ytMusic.next(WEB, videoId, null, null, null, null, null).body<NextResponse>()
+diff --git a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt
+index 889f3b0..8f04888 100644
+--- a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt
++++ b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt
+@@ -272,6 +272,40 @@ class PairedSyncClient {
+             .getOrElse { SignOutAck(emptyList()) }
+     }
+ 
++    /**
++     * SimpMusic Fix (continuity): one sealed message on the paired channel; [timeoutMs] covers a
++     * long poll (the computer may hold the reply until something changes).
++     */
++    suspend fun remote(
++        target: PairedTarget,
++        at: LocatedDesktop,
++        plain: ByteArray,
++        timeoutMs: Long,
++    ): ByteArray {
++        val kind = PairedSyncWire.REMOTE
++        val response =
++            try {
++                http.post("http://${hostPart(at.host)}:${at.port}${PairedSyncWire.path(kind)}") {
++                    header(PairedSyncWire.PHONE_HEADER, target.phoneId)
++                    setBody(LoginSyncCipher.seal(target.key, PairedSyncWire.aad(kind, false, target.phoneId), plain))
++                    timeout {
++                        connectTimeoutMillis = 3_000
++                        requestTimeoutMillis = timeoutMs
++                    }
++                }
++            } catch (e: Exception) {
++                if (e is CancellationException) throw e
++                throw PairedSyncException(PairedSyncException.Kind.UNREACHABLE, e.describe())
++            }
++        when (response.status) {
++            HttpStatusCode.OK -> Unit
++            HttpStatusCode.Forbidden -> throw PairedSyncException(PairedSyncException.Kind.REFUSED, "HTTP 403")
++            else -> throw PairedSyncException(PairedSyncException.Kind.FAILED, "HTTP ${response.status.value}")
++        }
++        return LoginSyncCipher.open(target.key, PairedSyncWire.aad(kind, true, target.phoneId), response.bodyAsBytes())
++            ?: throw PairedSyncException(PairedSyncException.Kind.FAILED, "the computer's reply did not open with this phone's key")
++    }
++
+     suspend fun unpair(
+         target: PairedTarget,
+         at: LocatedDesktop,
+diff --git a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt
+index a4d0c08..4080b17 100644
+--- a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt
++++ b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt
+@@ -57,6 +57,14 @@ object PairedSyncWire {
+      * replayed: after it runs, nothing opens under that key any more).
+      */
+     internal const val SIGNOUT = "signout"
++
++    /**
++     * SimpMusic Fix (continuity): now playing, "continue where you left off" and remote control
++     * between the phone and this computer. The body is the app's own message (fix/continuity
++     * RemoteWire), which carries its own sequence number and nonce for replay protection on top of
++     * this channel's per-phone key; the core only carries it.
++     */
++    internal const val REMOTE = "remote"
+     internal const val PROBE = "probe"
+ 
+     internal val PROBE_MAGIC = "SMSYNC1?".encodeToByteArray()
+diff --git a/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt b/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt
+index 9eb65b1..b3922e6 100644
+--- a/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt
++++ b/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt
+@@ -94,6 +94,15 @@ class PairedSyncServer(
+             order: ByteArray,
+         ): ByteArray = order
+ 
++        /**
++         * SimpMusic Fix (continuity): a now-playing / remote-control message from [phoneId] (already
++         * opened with its key); returns the reply body, sealed by the caller.
++         */
++        suspend fun onRemote(
++            phoneId: String,
++            request: ByteArray,
++        ): ByteArray = ByteArray(0)
++
+         /** SimpMusic Fix: a request from [phoneId] opened with its key; [remoteHost] is where it came from. */
+         suspend fun onSeen(
+             phoneId: String,
+@@ -129,6 +138,7 @@ class PairedSyncServer(
+                     post(PairedSyncWire.path(PairedSyncWire.UNPAIR)) { paired(call, PairedSyncWire.UNPAIR) }
+                     post(PairedSyncWire.path(PairedSyncWire.LOGINS)) { paired(call, PairedSyncWire.LOGINS) }
+                     post(PairedSyncWire.path(PairedSyncWire.SIGNOUT)) { paired(call, PairedSyncWire.SIGNOUT) }
++                    post(PairedSyncWire.path(PairedSyncWire.REMOTE)) { paired(call, PairedSyncWire.REMOTE) }
+                 }
+             }
+         withContext(Dispatchers.IO) { server.startSuspend(wait = false) }
+@@ -222,6 +232,10 @@ class PairedSyncServer(
+                         handler.onLogins(phoneId, plain)
+                     }
+ 
++                    PairedSyncWire.REMOTE -> {
++                        handler.onRemote(phoneId, plain)
++                    }
++
+                     else -> {
+                         plain
+                     }

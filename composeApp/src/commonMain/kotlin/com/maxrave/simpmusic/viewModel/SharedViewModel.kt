@@ -1064,8 +1064,15 @@ class SharedViewModel(
             viewModelScope.launch {
                 if (videoId != null) {
                     _likeStatus.value = YouTubeLikeStatus.INDIFFERENT
-                    songRepository.getLikeStatus(videoId).collectLatest { status ->
-                        _likeStatus.value = status
+                    // SimpMusic Fix: one `next` gives the playing id's like AND its song/video
+                    // counterpart's; the heart follows the account (Settings › SimpMusic Fix › Sync likes).
+                    val info = runCatching { com.maxrave.simpmusic.fix.likes.AccountLikes.onTrackPlaying(videoId) }.getOrNull()
+                    if (info != null) {
+                        _likeStatus.value = com.maxrave.simpmusic.fix.likes.AccountLikes.glyphStatus(info)
+                    } else {
+                        songRepository.getLikeStatus(videoId).collectLatest { status ->
+                            _likeStatus.value = status
+                        }
                     }
                 }
             }

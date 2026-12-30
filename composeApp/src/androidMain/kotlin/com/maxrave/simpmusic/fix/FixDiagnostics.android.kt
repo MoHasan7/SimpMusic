@@ -511,9 +511,22 @@ actual object FixDiagnostics {
             }
             safe("Last play requests (who asked)") { com.maxrave.domain.utils.FixPlayGuard.recentPlays.joinToString("\n").ifEmpty { "none since start" } }
 
+            section("Likes sync (YouTube / YouTube Music)")
+            safe("State") {
+                kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(3_000) { com.maxrave.simpmusic.fix.likes.AccountLikes.diagnostics() } } ?: "timed out"
+            }
+
+            section("Continuity (paired device: continue, now playing, remote)")
+            safe("State") {
+                kotlinx.coroutines.runBlocking { kotlinx.coroutines.withTimeoutOrNull(3_000) { com.maxrave.simpmusic.fix.continuity.Continuity.diagnostics() } } ?: "timed out"
+            }
+
             section("Settings (secrets removed)")
             if (prefs.isEmpty()) append("(could not read the settings file)\n")
-            prefs.toSortedMap().forEach { (k, v) -> line(k, Redact.setting(k, v)) }
+            prefs.toSortedMap().forEach { (k, v) ->
+                // The likes/continuity state is summarised above (it holds song ids, and can be long).
+                if (k.startsWith("fix_likes_state") || k.startsWith("fix_cont_")) line(k, "(kept, ${v.toString().length} chars; see the sections above)") else line(k, Redact.setting(k, v))
+            }
 
             section("Process exits (crashes, ANRs, kills; newest first)")
             append(exitReasons(context))

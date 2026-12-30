@@ -1,0 +1,276 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+index fbee9d8..dc602b8 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/SongRepositoryImpl.kt
+@@ -445,6 +445,9 @@ internal class SongRepositoryImpl(
+         likeStatus: Int,
+     ) = withContext(Dispatchers.Main) {
+         localDataSource.updateLiked(likeStatus, videoId)
++        // Fix: hand the user's heart change to the likes sync (queued, sent to the account).
++        runCatching { com.maxrave.domain.utils.FixLikeHook.onLocalLikeChanged?.invoke(videoId, likeStatus == 1) }
++            .onFailure { Logger.e(TAG, "Fix/Likes hook: ${it.message}") }
+         // Downloaded music only pauses every automatic download until it is turned off.
+         if (likeStatus == 1 && dataStoreManager.autoDownloadLikedSongs.first() == TRUE && !AppNetwork.current.offlineOnly) {
+             val song = localDataSource.getSong(videoId)
+@@ -711,6 +714,54 @@ internal class SongRepositoryImpl(
+             }
+         }
+ 
++    override suspend fun getAccountLike(mediaId: String): com.maxrave.domain.utils.FixAccountLike? =
++        withContext(Dispatchers.IO) {
++            if (dataStoreManager.loggedIn.first() != TRUE) return@withContext null
++            // The player names a video rendition "Video<id>"; YouTube and Room know the bare id.
++            val videoId = mediaId.removePrefix(MERGING_DATA_TYPE.VIDEO)
++            fun map(s: String?) =
++                when (s) {
++                    "LIKE" -> YouTubeLikeStatus.LIKE
++                    "DISLIKE" -> YouTubeLikeStatus.DISLIKE
++                    "INDIFFERENT" -> YouTubeLikeStatus.INDIFFERENT
++                    else -> null
++                }
++            var info =
++                youTube.getLikeInfoWithCounterpart(videoId).getOrElse {
++                    Logger.e(TAG, "Fix/Likes next failed for $videoId: ${it.message}")
++                    return@withContext null
++                }.let {
++                    com.maxrave.domain.utils.FixAccountLike(
++                        it.videoId, map(it.status), it.musicVideoType, it.counterpartId, it.counterpartType, map(it.counterpartStatus),
++                    )
++                }
++            // The counterpart row's menu did not say: ask `next` for that id (one extra request,
++            // only for tracks that have a counterpart and only when the menu form is missing).
++            val cid = info.counterpartId
++            if (cid != null && info.counterpartStatus == null) {
++                val cs = youTube.getLikedInfo(cid).getOrNull()
++                info = info.copy(
++                    counterpartStatus =
++                        when (cs) {
++                            LikeStatus.LIKE -> YouTubeLikeStatus.LIKE
++                            LikeStatus.DISLIKE -> YouTubeLikeStatus.DISLIKE
++                            LikeStatus.INDIFFERENT -> YouTubeLikeStatus.INDIFFERENT
++                            null -> null
++                        },
++                )
++            }
++            info.status?.let { keepLikeStatus(videoId, it) }
++            if (cid != null) info.counterpartStatus?.let { keepLikeStatus(cid, it) }
++            info
++        }
++
++    override suspend fun mirrorAccountLike(
++        videoId: String,
++        liked: Boolean,
++    ) = withContext(Dispatchers.IO) {
++        localDataSource.updateLiked(if (liked) 1 else 0, videoId)
++    }
++
+     override suspend fun addToYouTubeLiked(mediaId: String?): Flow<Int> =
+         flow {
+             if (mediaId != null) {
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
+index 07aa976..6b40d25 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/SongRepository.kt
+@@ -213,6 +213,15 @@ interface SongRepository {
+ 
+     suspend fun getLikeStatus(videoId: String): Flow<YouTubeLikeStatus>
+ 
++    /** Fix: account like state of [mediaId] ("Video" prefix allowed) and its counterpart; null when signed out or on error. */
++    suspend fun getAccountLike(mediaId: String): com.maxrave.domain.utils.FixAccountLike?
++
++    /** Fix: sets the local heart from the account, without calling FixLikeHook (no echo). */
++    suspend fun mirrorAccountLike(
++        videoId: String,
++        liked: Boolean,
++    )
++
+     suspend fun addToYouTubeLiked(mediaId: String?): Flow<Int>
+ 
+     suspend fun addToYouTubeDisliked(mediaId: String?): Flow<Int>
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLikeHook.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLikeHook.kt
+new file mode 100644
+index 0000000..1e262a1
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixLikeHook.kt
+@@ -0,0 +1,30 @@
++package com.maxrave.domain.utils
++
++/**
++ * SimpMusic Fix: seam between core and the fork's likes sync (composeApp fix/likes).
++ *
++ * Every heart change - player, mini player, notification, island, Android Auto, the song sheet,
++ * recognized songs - goes through SongRepository.updateLikeStatus, which calls
++ * [onLocalLikeChanged] after writing Room. Changes the sync itself mirrors in from the account go
++ * through SongRepository.mirrorAccountLike, which does NOT call it, so nothing echoes back.
++ */
++object FixLikeHook {
++    var onLocalLikeChanged: (suspend (videoId: String, liked: Boolean) -> Unit)? = null
++}
++
++/** The account's like state of a track and of its other rendition (song <-> music video). */
++data class FixAccountLike(
++    val videoId: String,
++    val status: YouTubeLikeStatus?,
++    val musicVideoType: String?,
++    val counterpartId: String?,
++    val counterpartType: String?,
++    val counterpartStatus: YouTubeLikeStatus?,
++) {
++    /** The ids that are liked on the account right now, of the two. */
++    val likedIds: List<String>
++        get() = listOfNotNull(
++            videoId.takeIf { status == YouTubeLikeStatus.LIKE },
++            counterpartId?.takeIf { counterpartStatus == YouTubeLikeStatus.LIKE },
++        )
++}
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/FixLikeParser.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/FixLikeParser.kt
+new file mode 100644
+index 0000000..b7f673e
+--- /dev/null
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/FixLikeParser.kt
+@@ -0,0 +1,123 @@
++package com.maxrave.kotlinytmusicscraper
++
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonElement
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.booleanOrNull
++import kotlinx.serialization.json.contentOrNull
++import kotlinx.serialization.json.jsonPrimitive
++
++/**
++ * SimpMusic Fix: the account's like state of a track AND of its other rendition.
++ *
++ * A like on YouTube belongs to one video id. A song (MUSIC_VIDEO_TYPE_ATV) and its music video
++ * (OMV) are two ids, so a like made on the video in the YouTube app does not light the song, and
++ * the other way round. YouTube Music's `next` response (signed in) wraps such a queue row in
++ * `playlistPanelVideoWrapperRenderer` with the other rendition under `counterpart`, so both ids
++ * - and, from each row's menu, both like states - come from the request the app already makes.
++ *
++ * [status] / [counterpartStatus]: "LIKE", "DISLIKE", "INDIFFERENT", or null when it could not be
++ * read (the caller then asks `next` for that id on its own).
++ */
++data class FixLikeInfo(
++    val videoId: String,
++    val status: String?,
++    val musicVideoType: String?,
++    val counterpartId: String?,
++    val counterpartType: String?,
++    val counterpartStatus: String?,
++)
++
++object FixLikeParser {
++    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
++
++    fun parse(videoId: String, body: String): FixLikeInfo {
++        val root =
++            runCatching { json.parseToJsonElement(body) }.getOrNull() as? JsonObject
++                ?: return FixLikeInfo(videoId, null, null, null, null, null)
++        // 1) The playing id's own state: the player overlay's like button (what getLikedInfo reads).
++        val overlayStatus =
++            root.path("playerOverlays", "playerOverlayRenderer", "actions").arr()
++                ?.firstNotNullOfOrNull { it.path("likeButtonRenderer") as? JsonObject }
++                ?.let { lb ->
++                    val allowed = lb.path("likesAllowed")?.jsonPrimitive?.booleanOrNull ?: true
++                    if (!allowed) "INDIFFERENT" else lb.path("likeStatus")?.jsonPrimitive?.contentOrNull
++                }
++        // 2) The queue row of this id, and its counterpart.
++        val rows =
++            root.path(
++                "contents", "singleColumnMusicWatchNextResultsRenderer", "tabbedRenderer",
++                "watchNextTabbedResultsRenderer", "tabs",
++            ).arr()?.firstOrNull()
++                ?.path("tabRenderer", "content", "musicQueueRenderer", "content", "playlistPanelRenderer", "contents")
++                .arr()
++                .orEmpty()
++        var own: JsonObject? = null
++        var other: JsonObject? = null
++        for (row in rows) {
++            val wrapper = row.path("playlistPanelVideoWrapperRenderer") as? JsonObject
++            if (wrapper != null) {
++                val primary = wrapper.path("primaryRenderer", "playlistPanelVideoRenderer") as? JsonObject
++                val counter =
++                    wrapper.path("counterpart").arr()?.firstNotNullOfOrNull {
++                        it.path("counterpartRenderer", "playlistPanelVideoRenderer") as? JsonObject
++                    }
++                when (videoId) {
++                    primary?.str("videoId") -> { own = primary; other = counter }
++                    counter?.str("videoId") -> { own = counter; other = primary }
++                }
++            } else {
++                val r = row.path("playlistPanelVideoRenderer") as? JsonObject
++                if (r?.str("videoId") == videoId) own = r
++            }
++            if (own != null) break
++        }
++        return FixLikeInfo(
++            videoId = videoId,
++            status = overlayStatus ?: own?.let { menuLikeStatus(it) },
++            musicVideoType = own?.let { videoType(it) },
++            counterpartId = other?.str("videoId"),
++            counterpartType = other?.let { videoType(it) },
++            counterpartStatus = other?.let { menuLikeStatus(it) },
++        )
++    }
++
++    /**
++     * A queue row's like state, from the "Add to liked songs / Remove from liked songs" toggle in
++     * its menu (ytmusicapi parse_watch_track + parse_like_status). Newer responses say
++     * `isToggled`; older ones swap the default endpoint, whose status is the ACTION (LIKE means the
++     * row is not liked yet). Unverified on a signed-in response (signed out, YouTube sends no
++     * counterpart and no like toggle): if neither form is present, null and the caller asks `next` for that id.
++     */
++    private fun menuLikeStatus(row: JsonObject): String? {
++        val items = row.path("menu", "menuRenderer", "items").arr() ?: return null
++        for (item in items) {
++            val toggle = item.path("toggleMenuServiceItemRenderer") as? JsonObject ?: continue
++            val action = toggle.path("defaultServiceEndpoint", "likeEndpoint", "status")?.jsonPrimitive?.contentOrNull ?: continue
++            toggle.path("isToggled")?.jsonPrimitive?.booleanOrNull?.let { return if (it) "LIKE" else "INDIFFERENT" }
++            return when (action) {
++                "LIKE" -> "INDIFFERENT"
++                "INDIFFERENT" -> "LIKE"
++                else -> null
++            }
++        }
++        return null
++    }
++
++    private fun videoType(row: JsonObject): String? =
++        row.path(
++            "navigationEndpoint", "watchEndpoint", "watchEndpointMusicSupportedConfigs",
++            "watchEndpointMusicConfig", "musicVideoType",
++        )?.jsonPrimitive?.contentOrNull
++
++    private fun JsonElement?.path(vararg keys: String): JsonElement? {
++        var cur: JsonElement? = this
++        for (k in keys) cur = (cur as? JsonObject)?.get(k) ?: return null
++        return cur
++    }
++
++    private fun JsonElement?.arr(): JsonArray? = this as? JsonArray
++
++    private fun JsonObject.str(key: String): String? = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.contentOrNull
++}
+diff --git a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+index 78ad349..a46b1c6 100644
+--- a/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
++++ b/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/YouTube.kt
+@@ -1260,6 +1260,17 @@ class YouTube {
+             return@runCatching likeStatus ?: LikeStatus.INDIFFERENT
+         }
+ 
++    /**
++     * SimpMusic Fix: like state of [videoId] and of its song/video counterpart from the ONE signed-in
++     * `next` call (see [FixLikeParser]). Replaces [getLikedInfo] on the play path, so reading the
++     * counterpart costs no extra request when YouTube ships it in the queue row.
++     */
++    suspend fun getLikeInfoWithCounterpart(videoId: String): Result<FixLikeInfo> =
++        runCatching {
++            val body = ytMusic.next(WEB_REMIX, videoId, null, null, null, null, null).bodyAsText()
++            FixLikeParser.parse(videoId, body).also { Logger.d("Fix/Likes", "next like info: $it") }
++        }
++
+     suspend fun getSongInfo(videoId: String): Result<SongInfo> =
+         runCatching {
+             val ytNext = ytMusic.next(WEB, videoId, null, null, null, null, null).body<NextResponse>()

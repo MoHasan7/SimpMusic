@@ -128,6 +128,13 @@ class SimpMusicApplication :
             autoBackupScheduler.observeAndSchedule()
         }
 
+        // SimpMusic Fix: likes synced with YouTube / YouTube Music (Settings > SimpMusic Fix > Sync likes).
+        runCatching { com.maxrave.simpmusic.service.sync.LikesSyncScheduler.install(this) }
+            .onFailure { Log.e("Fix/Likes", "install failed", it) }
+        // SimpMusic Fix: now playing / continue / remote control with the paired computer (same Wi-Fi).
+        runCatching { com.maxrave.simpmusic.fix.continuity.Continuity.install(isComputer = false) }
+            .onFailure { Log.e("Fix/Continuity", "install failed", it) }
+
         val librarySyncScheduler = LibrarySyncScheduler(this, get<LibrarySyncPhoneRepository>())
         applicationScope.launch {
             librarySyncScheduler.observeAndSchedule()

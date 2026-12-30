@@ -19,18 +19,34 @@ on:
         description: "Publish a GitHub Release (phones update from it). Off = compile check only."
         type: boolean
         default: true
+      number:
+        description: "Release number (tag fix-N, versionCode 100000+N). Empty = this run's number. Must be above the newest fix-* tag."
+        type: string
+        default: ""
 
 jobs:
   build:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # The build's number: tag fix-N, versionCode 100000+N, versionName ...-fix.N.
+      FIX_NUMBER: ${{ inputs.number != '' && inputs.number || github.run_number }}
     steps:
       - uses: actions/checkout@v6
         with:
           submodules: recursive
           # Full history and tags, for the release notes (commits since the previous fix-* tag).
           fetch-depth: 0
+
+      - name: Check the release number
+        run: |
+          case "$FIX_NUMBER" in ''|*[!0-9]*) echo "::error::release number '$FIX_NUMBER' is not a number"; exit 1;; esac
+          NEWEST=$(git tag -l 'fix-*' | sed 's/^fix-//' | grep -E '^[0-9]+$' | sort -n | tail -1)
+          echo "release number $FIX_NUMBER; newest fix-* tag: ${NEWEST:-none}"
+          if [ -n "$NEWEST" ] && [ "$FIX_NUMBER" -le "$NEWEST" ]; then
+            echo "::error::fix-$FIX_NUMBER is not above the newest release fix-$NEWEST (phones would not update)"; exit 1
+          fi
 
       - name: Apply the signed-in playback fix to core
         working-directory: core
@@ -79,7 +95,7 @@ jobs:
           sed -i '/abiFilters.add("x86_64")/d;/abiFilters.add("armeabi-v7a")/d' androidApp/build.gradle.kts
           # Every build gets a higher versionCode than the last (100000 + this workflow's run number),
           # so Android installs it over the previous one as an update.
-          sed -i "s|^version-code = \".*\"|version-code = \"$((100000 + GITHUB_RUN_NUMBER))\"|" gradle/libs.versions.toml
+          sed -i "s|^version-code = \".*\"|version-code = \"$((100000 + FIX_NUMBER))\"|" gradle/libs.versions.toml
           # versionName becomes <upstream version>-fix.<run number> in androidApp/build.gradle.kts.
           grep -n -E "^version-(code|name)" gradle/libs.versions.toml
           printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
@@ -138,6 +154,24 @@ jobs:
             fix/ci/RecognizeMatchCheck.kt -include-runtime -d match-check.jar
           java -jar match-check.jar ytm.tsv
 
+      - name: Check the likes sync (parser on saved + live signed-out responses, decisions) and continuity messages
+        run: |
+          python3 fix/ci/likes_probe.py likes-live || true
+          M=https://repo1.maven.org/maven2/org/jetbrains/kotlinx
+          curl -sSfL -o ser-core.jar $M/kotlinx-serialization-core-jvm/1.7.3/kotlinx-serialization-core-jvm-1.7.3.jar
+          curl -sSfL -o ser-json.jar $M/kotlinx-serialization-json-jvm/1.7.3/kotlinx-serialization-json-jvm-1.7.3.jar
+          CP=ser-core.jar:ser-json.jar
+          PLUGIN=-Xplugin=kc/kotlinc/lib/kotlinx-serialization-compiler-plugin.jar
+          kc/kotlinc/bin/kotlinc $PLUGIN -cp $CP \
+            core/service/kotlinYtmusicScraper/src/commonMain/kotlin/com/maxrave/kotlinytmusicscraper/FixLikeParser.kt \
+            composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/likes/LikesLogic.kt \
+            fix/ci/LikesParserCheck.kt -include-runtime -d likes-check.jar
+          java -cp likes-check.jar:$CP LikesParserCheckKt fix/ci/fixtures likes-live
+          kc/kotlinc/bin/kotlinc $PLUGIN -cp $CP \
+            composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/continuity/RemoteWire.kt \
+            fix/ci/RemoteWireCheck.kt -include-runtime -d remote-check.jar
+          java -cp remote-check.jar:$CP RemoteWireCheckKt
+
       - name: Build
         run: |
           ./gradlew exportLibraryDefinitions
@@ -151,7 +185,7 @@ jobs:
           APK=$(ls androidApp/build/outputs/apk/*/*arm64-v8a*.apk | head -1)
           [ -n "$APK" ] || { echo "::error::no arm64-v8a APK was built"; exit 1; }
           mkdir -p dist
-          cp "$APK" "dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk"
+          cp "$APK" "dist/SimpMusic-Fix-${FIX_NUMBER}-arm64.apk"
           ls -l dist
           echo "APK size: $(stat -c %s dist/*.apk) bytes"
 
@@ -177,7 +211,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="fix-${GITHUB_RUN_NUMBER}"
+          TAG="fix-${FIX_NUMBER}"
           PREV=$(git tag -l 'fix-*' --sort=-v:refname | grep -v "^$TAG$" | head -1 || true)
           {
             if [ -n "$PREV" ]; then
@@ -190,17 +224,17 @@ jobs:
               git log --no-merges --format='- %s' -n 15 "$GITHUB_SHA"
             fi
           } > notes.md
-          NEW="dist/SimpMusic-Fix-${GITHUB_RUN_NUMBER}-arm64.apk"
+          NEW="dist/SimpMusic-Fix-${FIX_NUMBER}-arm64.apk"
           # Delta updates: a patch from each of the last 5 releases (the app picks the one whose base
           # sha256 is the APK it has installed), each replayed in CI with the Python applier and with
           # the app's own Kotlin applier before anything is published; plus the .dm baseline profile.
           mkdir -p deltas
-          python3 fix/ci/publish_deltas.py "$NEW" "$GITHUB_RUN_NUMBER" deltas delta-check.jar
+          python3 fix/ci/publish_deltas.py "$NEW" "$FIX_NUMBER" deltas delta-check.jar
           EXTRA=(deltas/*)
           ls -l deltas
           gh release create "$TAG" "$NEW" "${EXTRA[@]}" \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "SimpMusic Fix ${GITHUB_RUN_NUMBER}" --notes-file notes.md --latest
+            --title "SimpMusic Fix ${FIX_NUMBER}" --notes-file notes.md --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
 
       - uses: actions/upload-artifact@v5

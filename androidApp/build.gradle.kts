@@ -33,7 +33,7 @@ android {
         // 2.9.0-fix.16 (here and not in the version catalog, whose name the desktop MSI must parse).
         versionName =
             libs.versions.version.name
-                .get() + (System.getenv("GITHUB_RUN_NUMBER")?.let { "-fix.$it" } ?: "")
+                .get() + ((System.getenv("FIX_NUMBER") ?: System.getenv("GITHUB_RUN_NUMBER"))?.let { "-fix.$it" } ?: "")
         vectorDrawables.useSupportLibrary = true
         multiDexEnabled = true
 
