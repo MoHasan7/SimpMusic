@@ -1,0 +1,15 @@
+# SimpMusic Fix: public (no sign-in) YouTube Music response shapes the likes sync parses.
+name: Probe likes response shape
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: python3 fix/ci/likes_probe.py likes-live
+      - uses: actions/upload-artifact@v5
+        with:
+          name: likes-live
+          path: likes-live
+          if-no-files-found: ignore
