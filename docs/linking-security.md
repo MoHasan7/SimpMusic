@@ -109,7 +109,14 @@ Measures and what was verified:
     `Fix/SignIn`).
   * Not verified: that Microsoft Edge honours every one of these names the same way (Edge is Chromium
     but has its own builds); no end-to-end test against Google's DBSC was possible outside Windows.
-* **Proxy**: the window uses the app's proxy (`--proxy-server`). Browsers cannot log in to a
+* **Proxy**: the window uses the app's proxy (`--proxy-server`). The usual setup is a **local proxy at
+  `127.0.0.1:10810`** (v2rayN / Lemon "mixed" port, no password): Settings › Proxy › "Local proxy
+  127.0.0.1:10810" detects whether the port speaks SOCKS5 or HTTP (it tries a SOCKS5 CONNECT and an
+  HTTP CONNECT to www.youtube.com:443 on separate connections, SOCKS5 preferred when both work) and the
+  browser then uses the same type; this works for the sign-in window. The app offers it once at first
+  start when that port is open and no proxy is set. Test connection shows what the port answered
+  ("SOCKS5 ✓ · HTTP ✓"). Checked against a real Xray socks/mixed + http inbound in the sandbox and in
+  desktop CI. Browsers cannot log in to a
   **SOCKS5 proxy with a username and password**; the sign-in card then says so in red before you
   start (use an HTTP proxy, a SOCKS5 proxy without a password, or a VPN). The window is never opened
   without the proxy. With an **HTTP proxy with a password** the browser asks for it itself. The
