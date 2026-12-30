@@ -99,10 +99,16 @@ jobs:
           ls -la mpv-natives/windows-x64 | head
 
       - name: Check the proxy-link parser
+        shell: pwsh
         run: |
-          [ -x kc/kotlinc/bin/kotlinc ] || { curl -sSL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q -o kc.zip -d kc; }
-          kc/kotlinc/bin/kotlinc composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyLink.kt fix/ci/ProxyLinkCheck.kt -include-runtime -d proxy-check.jar
+          if (-not (Test-Path kc/kotlinc/bin/kotlinc.bat)) {
+            Invoke-WebRequest -Uri https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip -OutFile kc.zip
+            Expand-Archive kc.zip -DestinationPath kc -Force
+          }
+          & kc/kotlinc/bin/kotlinc.bat composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyLink.kt fix/ci/ProxyLinkCheck.kt -include-runtime -d proxy-check.jar
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           java -jar proxy-check.jar
+          if ($LASTEXITCODE -ne 0) { exit 1 }
 
       - name: Build the Windows app (portable folder + MSI)
         run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --no-configuration-cache --stacktrace
