@@ -1,0 +1,149 @@
+# SimpMusic Fix for Windows (x64): the Compose Desktop app of the same source, same core patches
+# as the Android build (build-fixed.yml). Published as a GitHub Release tagged desktop-v<run>,
+# never marked Latest: the Android in-app updater reads /releases/latest and only takes fix-* tags,
+# and fix/ci/publish_deltas.py only looks at fix-* releases, so a desktop release changes neither.
+#
+# Output:
+#  - SimpMusic-Fix-Desktop-<run>-windows-x64.msi            per-user installer (no admin needed)
+#  - SimpMusic-Fix-Desktop-<run>-windows-x64-portable.zip   unzip anywhere, run "SimpMusic Fix.exe"
+name: Build SimpMusic Fix Desktop (Windows)
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish as a GitHub Release (desktop-v<run>)"
+        type: boolean
+        default: true
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 150
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Allow long paths
+        run: git config --global core.longpaths true
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Apply the signed-in playback fix to core
+        working-directory: core
+        env:
+          GIT_AUTHOR_NAME: build
+          GIT_AUTHOR_EMAIL: build@localhost
+          GIT_COMMITTER_NAME: build
+          GIT_COMMITTER_EMAIL: build@localhost
+        run: |
+          git fetch origin pull/60/head
+          for c in f475745236941c08d0d3b0a856497dfd37017306 \
+                   76d6b0a2b271c0a94243f0df57ddd858eedcb9bf \
+                   6b1dbf633ae3e2895c536ba346e28fe566c316c5 \
+                   8c8b3009f74a8727428cf820e2a56f874b9dd234; do
+            if ! git cherry-pick "$c"; then
+              f=$(git diff --name-only --diff-filter=U)
+              sed -i '/^<<<<<<< /d;/^=======$/d;/^>>>>>>> /d' $f
+              git add $f
+              git -c core.editor=true cherry-pick --continue
+            fi
+          done
+          git log --oneline -5
+
+      - name: Apply the fork's own core patches (fix/core/*.patch)
+        working-directory: core
+        run: |
+          shopt -s nullglob
+          for p in ../fix/core/*.patch; do
+            echo "Applying $p"
+            git apply --whitespace=nowarn "$p"
+          done
+          git status --short
+
+      - name: Turn off crash reports and usage statistics
+        run: |
+          T=core/domain/src/commonMain/kotlin/com/maxrave/domain/utils/Telemetry.kt
+          sed -i 's|^    @Volatile var enabled: Boolean = false$|    var enabled: Boolean\n        get() = false\n        set(_) {}|' "$T"
+          grep -n -A2 "var enabled" "$T"
+          # Empty keys: no Sentry DSN means DesktopApp.kt never starts Sentry.
+          printf 'SENTRY_DSN=\nSENTRY_AUTH_TOKEN=\nLASTFM_API_KEY=\nLASTFM_SECRET=\nDISCORD_CLIENT_ID=\n' > local.properties
+
+      - name: Name the desktop app "SimpMusic Fix" (own install folder, Start menu entry, upgrade id)
+        run: |
+          F=desktopApp/build.gradle.kts
+          sed -i 's|^            packageName = "SimpMusic"$|            packageName = "SimpMusic Fix"|' "$F"
+          # Windows: per-user MSI (no admin), Start menu + desktop shortcut, a fixed upgrade id so a newer
+          # MSI replaces the older one, and a version that grows with every run (MSI needs a.b.c numbers).
+          sed -i "s|^                iconFile.set(rootDir.resolve(\"composeApp/icon/circle_app_icon.ico\"))$|&\n                packageVersion = \"2.9.${GITHUB_RUN_NUMBER}\"\n                menuGroup = \"SimpMusic Fix\"\n                perUserInstall = true\n                shortcut = true\n                dirChooser = true\n                upgradeUuid = \"6f1c2a8e-5b7d-4d2e-9a43-3c1f0e9b7d21\"|" "$F"
+          # Same heap ceiling the upstream desktop release uses (conveyor.conf).
+          sed -i 's|^        jvmArgs += "--add-opens=java.base/java.nio=ALL-UNNAMED"$|&\n        jvmArgs += "-Xmx512m"\n        jvmArgs += "-Dfile.encoding=UTF-8"|' "$F"
+          grep -n -E 'packageName|packageVersion|menuGroup|perUserInstall|upgradeUuid|jvmArgs \+=' "$F"
+
+      - uses: actions/setup-java@v5
+        with:
+          java-version: 21
+          distribution: microsoft
+          cache: gradle
+
+      - name: Generate aboutLibraries.json
+        run: ./gradlew exportLibraryDefinitions --stacktrace
+
+      - name: Stage libmpv (prebuilt, checksum-verified)
+        run: |
+          ./gradlew :composeApp:mpvSetupAll
+          ls -la mpv-natives/windows-x64 | head
+
+      - name: Check the proxy-link parser
+        run: |
+          [ -x kc/kotlinc/bin/kotlinc ] || { curl -sSL -o kc.zip https://github.com/JetBrains/kotlin/releases/download/v2.1.0/kotlin-compiler-2.1.0.zip && unzip -q -o kc.zip -d kc; }
+          kc/kotlinc/bin/kotlinc composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyLink.kt fix/ci/ProxyLinkCheck.kt -include-runtime -d proxy-check.jar
+          java -jar proxy-check.jar
+
+      - name: Build the Windows app (portable folder + MSI)
+        run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --stacktrace
+
+      - name: Collect the packages
+        run: |
+          mkdir -p dist
+          APP="desktopApp/build/compose/binaries/main/app/SimpMusic Fix"
+          ls -la "$APP" "$APP/app" | head -40
+          test -f "$APP/SimpMusic Fix.exe"
+          # The bundled libmpv must be inside the app's resources, or nothing plays.
+          find "$APP" -iname 'libmpv*.dll' | grep . 
+          MSI=$(ls desktopApp/build/compose/binaries/main/msi/*.msi | head -1)
+          cp "$MSI" "dist/SimpMusic-Fix-Desktop-${GITHUB_RUN_NUMBER}-windows-x64.msi"
+          (cd "desktopApp/build/compose/binaries/main/app" && 7z a -tzip -mx=7 "$GITHUB_WORKSPACE/dist/SimpMusic-Fix-Desktop-${GITHUB_RUN_NUMBER}-windows-x64-portable.zip" "SimpMusic Fix" > /dev/null)
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -la dist
+
+      - uses: actions/upload-artifact@v5
+        with:
+          name: SimpMusic-Fix-Desktop-windows-x64
+          path: dist/*
+          compression-level: 0
+
+      - name: Publish as a GitHub Release (not Latest, so Android updates are untouched)
+        if: ${{ inputs.publish }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="desktop-v${GITHUB_RUN_NUMBER}"
+          {
+            echo "SimpMusic Fix for Windows 10/11 (x64), built from $(git rev-parse --short HEAD)."
+            echo
+            echo "- **MSI**: installs for your user only (no admin). Start menu: SimpMusic Fix."
+            echo "- **Portable zip**: unzip, open the folder, run \`SimpMusic Fix.exe\`."
+            echo
+            echo "Proxy: Settings › Proxy (HTTP or SOCKS5, optional username/password). Every connection the app makes uses it, playback included. \"Paste proxy link\" accepts tg://socks, https://t.me/socks, socks5:// and http:// links; \"Test connection\" checks YouTube Music through it."
+            echo
+            echo "Android updates are not affected: this release is not marked Latest."
+          } > notes.md
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "SimpMusic Fix Desktop ${GITHUB_RUN_NUMBER} (Windows)" --notes-file notes.md --latest=false
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url,assets --jq '.url, (.assets[] | "\(.name) \(.size)")'
+          echo "Latest release is still:"; gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name

@@ -143,6 +143,13 @@ import com.maxrave.domain.data.model.lyrics.RomanizationDictionaryState
 import com.maxrave.domain.data.model.lyrics.RomanizationLanguage
 import com.maxrave.domain.data.model.librarysync.LibrarySyncProblem
 import com.maxrave.domain.manager.DataStoreManager
+import com.maxrave.simpmusic.fix.FixNew
+import com.maxrave.simpmusic.fix.NewBadgeFor
+import com.maxrave.simpmusic.fix.proxy.ProxyLink
+import com.maxrave.simpmusic.fix.proxy.ProxyLinkKind
+import com.maxrave.simpmusic.fix.proxy.ProxyLinkResult
+import com.maxrave.simpmusic.fix.proxy.ProxyTest
+import com.maxrave.simpmusic.fix.recognize.FixText
 import com.maxrave.domain.manager.DataStoreManager.Values.TRUE
 import com.maxrave.domain.repository.ImportProgress
 import com.maxrave.domain.utils.LocalResource
@@ -761,6 +768,9 @@ fun SettingScreen(
     val proxyPort by viewModel.proxyPort.collectAsStateWithLifecycle()
     val proxyUsername by viewModel.proxyUsername.collectAsStateWithLifecycle()
     val proxyPassword by viewModel.proxyPassword.collectAsStateWithLifecycle()
+    // SimpMusic Fix: result line of Settings › Proxy › Test connection.
+    var proxyTestResult by remember { mutableStateOf<String?>(null) }
+    var proxyTesting by remember { mutableStateOf(false) }
     val secureDnsProvider by viewModel.secureDnsProvider.collectAsStateWithLifecycle()
     val secureDnsCustomUrl by viewModel.secureDnsCustomUrl.collectAsStateWithLifecycle()
     val offlineOnly by viewModel.offlineOnly.collectAsStateWithLifecycle()
@@ -1652,6 +1662,87 @@ fun SettingScreen(
                         title = stringResource(Res.string.proxy),
                         subtitle = stringResource(Res.string.proxy_description),
                         switch = (usingProxy to { viewModel.setUsingProxy(it) }),
+                    )
+                    // SimpMusic Fix: paste a proxy link (Telegram tg://socks, t.me/socks, socks5://, http://,
+                    // host:port) and test the connection through the app's own network stack.
+                    SettingItem(
+                        title = FixText.t("Paste proxy link", "چسباندن لینک پروکسی"),
+                        subtitle =
+                            FixText.t(
+                                "Telegram SOCKS links (tg://socks, t.me/socks), socks5://, http:// or host:port",
+                                "لینک SOCKS تلگرام (tg://socks یا t.me/socks)، socks5://، http:// یا host:port",
+                            ),
+                        badge = { NewBadgeFor("proxy_link") },
+                        onClick = {
+                            FixNew.markSeen("proxy_link")
+                            viewModel.setAlertData(
+                                SettingAlertState(
+                                    title = FixText.t("Paste proxy link", "چسباندن لینک پروکسی"),
+                                    message =
+                                        FixText.t(
+                                            "The whole app (YouTube, playback, lyrics, updates) will use this proxy. MTProto proxies work only inside Telegram.",
+                                            "کل برنامه (یوتیوب، پخش، متن آهنگ، به‌روزرسانی) از این پروکسی استفاده می‌کند. پروکسی MTProto فقط داخل تلگرام کار می‌کند.",
+                                        ),
+                                    textField =
+                                        SettingAlertState.TextFieldData(
+                                            label = FixText.t("Proxy link", "لینک پروکسی"),
+                                            value = "",
+                                            verifyCodeBlock = { text ->
+                                                when (val r = ProxyLink.parse(text)) {
+                                                    is ProxyLinkResult.Ok -> true to null
+                                                    ProxyLinkResult.MtProto ->
+                                                        false to FixText.t("MTProto proxies only work inside Telegram", "پروکسی MTProto فقط داخل تلگرام کار می‌کند")
+                                                    is ProxyLinkResult.Invalid ->
+                                                        false to FixText.t("Not a proxy link (${r.reason})", "لینک پروکسی نیست (${r.reason})")
+                                                }
+                                            },
+                                        ),
+                                    confirm =
+                                        FixText.t("Use", "استفاده") to { state ->
+                                            val r = ProxyLink.parse(state.textField?.value.orEmpty())
+                                            if (r is ProxyLinkResult.Ok) {
+                                                viewModel.setProxy(
+                                                    if (r.kind == ProxyLinkKind.HTTP) {
+                                                        DataStoreManager.ProxyType.PROXY_TYPE_HTTP
+                                                    } else {
+                                                        DataStoreManager.ProxyType.PROXY_TYPE_SOCKS
+                                                    },
+                                                    r.host,
+                                                    r.port,
+                                                )
+                                                viewModel.setProxyCredentials(r.username, r.password)
+                                                if (!usingProxy) viewModel.setUsingProxy(true)
+                                                proxyTestResult = null
+                                                viewModel.makeToast(FixText.t("Proxy saved: ${r.host}:${r.port}", "پروکسی ذخیره شد: ${r.host}:${r.port}"))
+                                            } else {
+                                                viewModel.makeToast(FixText.t("Not a usable proxy link", "لینک پروکسی قابل استفاده نیست"))
+                                            }
+                                        },
+                                    dismiss = runBlocking { getString(Res.string.cancel) },
+                                ),
+                            )
+                        },
+                    )
+                    SettingItem(
+                        title = FixText.t("Test connection", "آزمایش اتصال"),
+                        subtitle =
+                            proxyTestResult
+                                ?: FixText.t(
+                                    "Opens YouTube the way the app does (with the proxy if it is on)",
+                                    "یوتیوب را همان‌طور که برنامه باز می‌کند امتحان می‌کند (با پروکسی اگر روشن باشد)",
+                                ),
+                        badge = { NewBadgeFor("proxy_test") },
+                        onClick = {
+                            FixNew.markSeen("proxy_test")
+                            if (!proxyTesting) {
+                                proxyTesting = true
+                                proxyTestResult = FixText.t("Testing…", "در حال آزمایش…")
+                                coroutineScope.launch {
+                                    proxyTestResult = ProxyTest.run()
+                                    proxyTesting = false
+                                }
+                            }
+                        },
                     )
                     Crossfade(usingProxy) { it ->
                         if (it) {
