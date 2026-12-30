@@ -59,6 +59,8 @@ import com.maxrave.simpmusic.ui.component.QrCodeImage
 import com.maxrave.simpmusic.ui.theme.AppTheme
 import com.maxrave.simpmusic.ui.theme.TextSize
 import com.maxrave.simpmusic.ui.theme.parseThemeColorHex
+import com.maxrave.simpmusic.fix.linked.LinkedSessionLines
+import com.maxrave.simpmusic.fix.linked.LinkedText
 import com.maxrave.simpmusic.ui.theme.typo
 import com.maxrave.simpmusic.viewModel.LibrarySyncHostViewModel
 import com.maxrave.simpmusic.viewModel.SharedViewModel
@@ -101,6 +103,8 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
     val pairing by viewModel.pairing.collectAsStateWithLifecycle()
     val pending by viewModel.pendingSettings.collectAsStateWithLifecycle()
     var removing by remember { mutableStateOf<SyncPeer?>(null) }
+    // SimpMusic Fix: a phone ended this computer's linked session
+    val remoteSignOut by viewModel.remoteSignOut.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) { viewModel.open() }
     DisposableEffect(viewModel) { onDispose { viewModel.close() } }
@@ -168,6 +172,13 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
                     }
 
                     LibrarySyncPairingState.Idle -> {
+                        remoteSignOut?.let { notice ->
+                            SyncProblemBox(
+                                text = LinkedText.remoteSignedOut(notice.phoneName, notice.wiped),
+                                action = stringResource(Res.string.ok),
+                                onAction = viewModel::acknowledgeRemoteSignOut,
+                            )
+                        }
                         state.peers.forEach { peer ->
                             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
@@ -178,6 +189,8 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
                                                 ?: stringResource(Res.string.library_sync_peer_not_synced, peer.os),
                                         style = typo().bodySmall,
                                     )
+                                    // SimpMusic Fix: last active, address, sign-ins taken from this phone
+                                    LinkedSessionLines(peer = peer, label = LocalContentColor.current.copy(alpha = 0.7f), value = LocalContentColor.current)
                                 }
                                 TextButton(onClick = { removing = peer }) {
                                     Text(text = stringResource(Res.string.library_sync_remove), color = LocalContentColor.current)

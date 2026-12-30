@@ -50,6 +50,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,6 +79,8 @@ import com.maxrave.simpmusic.ui.component.QrScanner
 import com.maxrave.simpmusic.ui.component.rememberSurfaceDarkColors
 import com.maxrave.simpmusic.ui.icon.Close
 import com.maxrave.simpmusic.ui.icon.SimpIcons
+import com.maxrave.simpmusic.fix.linked.LinkedSessionLines
+import com.maxrave.simpmusic.fix.linked.LinkedText
 import com.maxrave.simpmusic.ui.theme.typo
 import com.maxrave.simpmusic.viewModel.LibrarySyncPhoneViewModel
 import com.maxrave.simpmusic.viewModel.LibrarySyncPhoneViewModel.Step
@@ -132,6 +135,9 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val colors = rememberSurfaceDarkColors()
     var confirmUnpair by remember { mutableStateOf(false) }
+    // SimpMusic Fix: ending the computer's linked session
+    val signOut by viewModel.signOut.collectAsStateWithLifecycle()
+    var confirmSignOut by remember { mutableStateOf(false) }
 
     // Camera, plus Nearby devices on Android 17+, asked together as Login Sync does.
     val permissions = remember { loginSyncPermissions() }
@@ -212,6 +218,9 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
                         onAllowNearby = { nearbyLauncher.launch(ACCESS_LOCAL_NETWORK) },
                         onSyncNow = viewModel::syncNow,
                         onUnpair = { confirmUnpair = true },
+                        signOut = signOut,
+                        onSignOut = { confirmSignOut = true },
+                        onCancelPendingSignOut = viewModel::cancelPendingSignOut,
                     )
                     pending?.let {
                         Box(Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) {
@@ -224,6 +233,14 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
                         }
                     }
                 } else {
+                    if (signOut == LibrarySyncPhoneViewModel.SignOutStatus.Done) {
+                        Text(
+                            text = LinkedText.done,
+                            style = typo().bodySmall,
+                            color = colors.content,
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+                        )
+                    }
                     Text(
                         text = stringResource(Res.string.library_sync_scan_hint),
                         style = typo().bodySmall,
@@ -320,6 +337,24 @@ actual fun LibrarySyncDialog(onDismiss: () -> Unit) {
         }
     }
 
+    if (confirmSignOut) {
+        val name = state.peers.firstOrNull()?.name.orEmpty()
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            title = { Text(text = LinkedText.signOutTitle, style = typo().titleSmall) },
+            text = { Text(text = LinkedText.signOutBody(name)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmSignOut = false
+                    viewModel.signOutComputer()
+                }) { Text(text = LinkedText.signOutConfirm, color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) { Text(text = stringResource(Res.string.cancel), color = LocalContentColor.current) }
+            },
+        )
+    }
+
     if (confirmUnpair) {
         val name = state.peers.firstOrNull()?.name.orEmpty()
         AlertDialog(
@@ -346,6 +381,9 @@ private fun PairedStatus(
     onAllowNearby: () -> Unit,
     onSyncNow: () -> Unit,
     onUnpair: () -> Unit,
+    signOut: LibrarySyncPhoneViewModel.SignOutStatus,
+    onSignOut: () -> Unit,
+    onCancelPendingSignOut: () -> Unit,
 ) {
     val colors = rememberSurfaceDarkColors()
     val peer = state.peers.first()
@@ -382,6 +420,29 @@ private fun PairedStatus(
             )
         }
         SheetButton(stringResource(Res.string.library_sync_sync_now), onSyncNow)
+        // SimpMusic Fix: the linked session (what the computer holds from this phone) and ending it.
+        LinkedSessionLines(peer = peer, label = colors.subtitle, value = colors.content)
+        when {
+            signOut == LibrarySyncPhoneViewModel.SignOutStatus.Working -> {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    CircularProgressIndicator(Modifier.width(16.dp).height(16.dp), strokeWidth = 2.dp)
+                    Text(text = LinkedText.working, style = typo().bodySmall, color = colors.subtitle)
+                }
+            }
+
+            peer.signOutPendingSince != null -> {
+                SyncProblemBox(LinkedText.pending(peer.name), LinkedText.cancelPending, onCancelPendingSignOut)
+            }
+
+            signOut is LibrarySyncPhoneViewModel.SignOutStatus.Failed -> {
+                SyncProblemBox(LinkedText.failed(signOut.detail))
+            }
+        }
+        if (peer.signOutPendingSince == null && signOut != LibrarySyncPhoneViewModel.SignOutStatus.Working) {
+            TextButton(onClick = onSignOut, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                Text(text = LinkedText.signOutComputer, color = MaterialTheme.colorScheme.error)
+            }
+        }
         TextButton(onClick = onUnpair, modifier = Modifier.align(Alignment.CenterHorizontally)) {
             Text(text = stringResource(Res.string.library_sync_unpair), color = colors.content)
         }

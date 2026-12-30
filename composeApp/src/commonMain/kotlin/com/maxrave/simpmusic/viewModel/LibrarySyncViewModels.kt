@@ -26,6 +26,7 @@ import com.maxrave.domain.data.model.librarysync.LibrarySyncPairingState
 import com.maxrave.domain.data.model.librarysync.LibrarySyncProblem
 import com.maxrave.domain.data.model.librarysync.LibrarySyncState
 import com.maxrave.domain.data.model.librarysync.PendingSettings
+import com.maxrave.domain.data.model.librarysync.RemoteSignOut
 import com.maxrave.domain.utils.Telemetry
 import com.maxrave.domain.data.model.loginsync.DesktopInfo
 import com.maxrave.domain.data.model.loginsync.NetAddress
@@ -44,6 +45,13 @@ class LibrarySyncHostViewModel(
     val state: StateFlow<LibrarySyncState> = repository.state
     val pairing: StateFlow<LibrarySyncPairingState> = repository.pairing
     val pendingSettings: StateFlow<PendingSettings?> = repository.pendingSettings
+
+    /** SimpMusic Fix: a phone ended this computer's linked session (sign-ins it sent were removed). */
+    val remoteSignOut: StateFlow<RemoteSignOut?> = repository.remoteSignOut
+
+    fun acknowledgeRemoteSignOut() {
+        viewModelScope.launch { repository.acknowledgeRemoteSignOut() }
+    }
 
     /** The dialog opened: checks the Windows network profile, and shows the QR straight away when no phone is paired. */
     fun open() {
@@ -213,6 +221,51 @@ class LibrarySyncPhoneViewModel(
     fun close() = repository.cancelPairing()
 
     override fun onCleared() = close()
+
+    // ===== SimpMusic Fix: ending the computer's linked session =====
+
+    sealed interface SignOutStatus {
+        data object Idle : SignOutStatus
+
+        data object Working : SignOutStatus
+
+        /** The computer confirmed: its copy of this phone's sign-ins is gone and the link is removed. */
+        data object Done : SignOutStatus
+
+        /** The computer was away; the order waits and runs the next time it is found. */
+        data object Pending : SignOutStatus
+
+        data class Failed(
+            val detail: String,
+        ) : SignOutStatus
+    }
+
+    private val _signOut = MutableStateFlow<SignOutStatus>(SignOutStatus.Idle)
+    val signOut: StateFlow<SignOutStatus> = _signOut.asStateFlow()
+
+    fun signOutComputer() {
+        if (_signOut.value == SignOutStatus.Working) return
+        viewModelScope.launch {
+            _signOut.value = SignOutStatus.Working
+            _signOut.value =
+                try {
+                    if (repository.signOutComputer()) SignOutStatus.Done else SignOutStatus.Pending
+                } catch (e: LibrarySyncException) {
+                    SignOutStatus.Failed(e.detail ?: e.problem.name)
+                }
+        }
+    }
+
+    fun cancelPendingSignOut() {
+        viewModelScope.launch {
+            repository.cancelPendingSignOut()
+            _signOut.value = SignOutStatus.Idle
+        }
+    }
+
+    fun clearSignOutStatus() {
+        _signOut.value = SignOutStatus.Idle
+    }
 
     private fun scanOrAsk(hasPermissions: Boolean): Step = if (hasPermissions) Step.Scanning else Step.NeedsPermission(blocked = false)
 }
