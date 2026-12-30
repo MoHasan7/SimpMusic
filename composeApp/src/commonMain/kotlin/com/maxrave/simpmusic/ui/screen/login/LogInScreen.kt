@@ -217,6 +217,16 @@ fun LoginScreen(
             )
             val desktopState = browserState
             if (browserViewModel != null && desktopState != null) {
+                // SimpMusic Fix: a separate Google session for this computer, in a private browser window.
+                com.maxrave.simpmusic.fix.signin.FixPrivateSignInCard(
+                    addAccount = { cookies -> settingsViewModel.addAccount(cookies.cookie, cookies.netscapeCookie) },
+                    onSignedIn = {
+                        viewModel.makeToast(getString(Res.string.login_success))
+                        navController.navigateUp()
+                    },
+                    onFailed = { message -> viewModel.makeToast(message) },
+                    stillSignedIn = { settingsViewModel.fixYouTubeCookieStillWorks() },
+                )
                 if (!desktopState.loading && desktopState.profiles.isEmpty() && desktopState.error == null) {
                     // No browser found: retain the exact existing guide text and blog button.
                     PlatformWebView(state, Config.LOG_IN_URL, aboveContent = {}, clearCookies = false, onPageFinished = {})

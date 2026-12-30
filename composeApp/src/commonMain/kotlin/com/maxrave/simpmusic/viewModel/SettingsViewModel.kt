@@ -2180,6 +2180,12 @@ class SettingsViewModel(
                             Logger.d("getAllGoogleAccount", "set used: $it")
                         }
                 }
+                // SimpMusic Fix (desktop): signing out deletes the saved Google account rows too (each holds a
+                // copy of the cookie), so nothing of the session stays on this computer. The phone keeps
+                // upstream's behaviour (rows kept for a quick switch back).
+                if (com.maxrave.simpmusic.fix.signin.FixDesktopSignIn.impl != null) {
+                    googleAccounts.value.data?.forEach { accountRepository.deleteGoogleAccount(it.email) }
+                }
                 dataStoreManager.putString("AccountName", "")
                 dataStoreManager.putString("AccountThumbUrl", "")
                 dataStoreManager.setLoggedIn(false)
@@ -2195,6 +2201,13 @@ class SettingsViewModel(
             }
         }
     }
+
+    /** SimpMusic Fix: true when YouTube still returns an account for the saved cookie. */
+    suspend fun fixYouTubeCookieStillWorks(): Boolean =
+        runCatching {
+            val cookie = dataStoreManager.cookie.first()
+            cookie.isNotEmpty() && accountRepository.getAccountInfo(cookie).first().isNotEmpty()
+        }.getOrDefault(false)
 
     fun logOutAllYouTube() {
         viewModelScope.launch {

@@ -147,7 +147,14 @@ jobs:
             echo
             echo "Proxy: Settings › Proxy (HTTP or SOCKS5, optional username/password). Every connection the app makes uses it, playback included. \"Paste proxy link\" accepts tg://socks, https://t.me/socks, socks5:// and http:// links; \"Test connection\" checks YouTube Music through it."
             echo
+            echo "Sign-in: this computer gets its own Google sign-in (Log in › \"Sign in with Google in a private window\"); nothing is copied from the phone. Revoke it any time at Google Account › Security › Your devices. Sign-ins are stored DPAPI-encrypted for your Windows user; the plaintext ytdlp-cookie.txt is no longer written. Details: docs/linking-security.md."
+            echo
             echo "Android updates are not affected: this release is not marked Latest."
+            echo
+            echo "SHA-256:"
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
           } > notes.md
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "SimpMusic Fix Desktop ${GITHUB_RUN_NUMBER} (Windows)" --notes-file notes.md --latest=false

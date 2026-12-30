@@ -995,7 +995,10 @@ fun SettingScreen(
                         modifier = Modifier.onSizeChanged { devicesGroupHeightPx = it.height },
                     ) {
                         val syncPeer = librarySyncState.peers.firstOrNull()
-                        FeatureTip("settings_devices") {
+                        // SimpMusic Fix: sign-ins are never copied between devices (each signs in on its own),
+                        // so upstream's Login sync entry is not shown. Library sync (pairing, linked session,
+                        // remote sign-out) stays below.
+                        if (FIX_SHOW_LOGIN_SYNC) FeatureTip("settings_devices") {
                             SettingItem(
                                 title =
                                     stringResource(
@@ -4619,3 +4622,5 @@ private fun kbpsLabel(label: String?): String {
     return kbps?.let { stringResource(Res.string.media_quality_kbps, it.toString()) } ?: normalized
 }
 
+/** SimpMusic Fix: upstream's "Login sync" (copying sign-ins from the phone) stays hidden; see docs/linking-security.md. */
+private const val FIX_SHOW_LOGIN_SYNC = false

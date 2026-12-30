@@ -31,25 +31,25 @@ object LinkedText {
 
     fun signOutBody(name: String) =
         FixText.t(
-            "$name will delete the sign-ins this phone sent it (YouTube, Spotify, Last.fm) and forget this phone. " +
+            "$name will sign SimpMusic out of YouTube, Spotify and Last.fm on that computer, delete those sign-ins, and forget this phone. " +
                 "Library sync with it stops; you can link again with a new QR code.\n\n" +
-                "Note: the YouTube sign-in on the computer is a copy of this phone's Google session, not a separate one. " +
-                "This removes the copy from SimpMusic on that computer; Google itself still sees one session. " +
-                "If the computer may be lost or stolen, also sign out of Google on all devices (Google Account › Security), " +
-                "then sign in again on this phone.\n\n" +
+                "The computer has its own Google sign-in (nothing was copied from this phone). To also end it at Google, " +
+                "open Google Account › Security › Your devices, pick that computer and sign out. Do this too if the computer may be lost or stolen.\n\n" +
                 "If the computer is off or on another network, the sign-out waits and runs as soon as both are on the same network with SimpMusic open.",
-            "$name ورودهایی را که این گوشی به آن فرستاده (یوتیوب، اسپاتیفای، Last.fm) پاک می‌کند و این گوشی را فراموش می‌کند. " +
+            "$name روی آن کامپیوتر از یوتیوب، اسپاتیفای و Last.fm در SimpMusic خارج می‌شود، آن ورودها را پاک می‌کند و این گوشی را فراموش می‌کند. " +
                 "همگام‌سازی با آن متوقف می‌شود؛ با یک کد QR جدید دوباره می‌توانید وصل کنید.\n\n" +
-                "توجه: ورود یوتیوب روی کامپیوتر یک کپی از نشست گوگل همین گوشی است، نه یک نشست جدا. " +
-                "این کار کپی را از SimpMusic روی آن کامپیوتر پاک می‌کند؛ خود گوگل همچنان یک نشست می‌بیند. " +
-                "اگر ممکن است کامپیوتر گم یا دزدیده شده باشد، از «خروج از همه دستگاه‌ها» در حساب گوگل (امنیت) هم استفاده کنید " +
-                "و بعد دوباره روی همین گوشی وارد شوید.\n\n" +
+                "کامپیوتر ورود گوگل جداگانه خودش را دارد (چیزی از این گوشی کپی نشده). برای پایان دادن آن در خود گوگل هم " +
+                "به حساب گوگل › امنیت › دستگاه‌های شما بروید، آن کامپیوتر را انتخاب و خارج کنید. اگر ممکن است کامپیوتر گم یا دزدیده شده باشد حتماً این کار را هم بکنید.\n\n" +
                 "اگر کامپیوتر خاموش یا روی شبکه دیگری است، خروج منتظر می‌ماند و به‌محض اینکه هر دو روی یک شبکه باشند و SimpMusic باز باشد انجام می‌شود.",
         )
 
     val signOutConfirm get() = FixText.t("Sign out", "خروج")
     val working get() = FixText.t("Signing the computer out…", "در حال خارج کردن کامپیوتر…")
-    val done get() = FixText.t("Done: the computer removed this phone's sign-ins and the link.", "انجام شد: کامپیوتر ورودهای این گوشی و اتصال را حذف کرد.")
+    val done get() =
+        FixText.t(
+            "Done: the computer signed out and removed the link. To end its Google session too: Google Account › Security › Your devices.",
+            "انجام شد: کامپیوتر خارج شد و اتصال حذف شد. برای پایان نشست گوگلِ آن هم: حساب گوگل › امنیت › دستگاه‌های شما.",
+        )
 
     fun pending(name: String) =
         FixText.t(
@@ -66,8 +66,8 @@ object LinkedText {
         wiped: List<LoginSyncService>,
     ) = if (wiped.isEmpty()) {
         FixText.t(
-            "$phone ended this computer's linked session and was removed. No sign-ins from it were left here.",
-            "$phone نشست متصل این کامپیوتر را پایان داد و حذف شد. ورودی از آن اینجا باقی نمانده بود.",
+            "$phone ended this computer's linked session and was removed. Nothing was signed in here.",
+            "$phone نشست متصل این کامپیوتر را پایان داد و حذف شد. اینجا ورودی وجود نداشت.",
         )
     } else {
         FixText.t(
@@ -104,7 +104,10 @@ fun LinkedSessionLines(
         Text(
             text =
                 if (peer.logins.isEmpty()) {
-                    FixText.t("No sign-ins shared over this link", "هیچ ورودی از این اتصال به اشتراک گذاشته نشده")
+                    FixText.t(
+                        "No sign-ins are sent over this link: each device signs in on its own",
+                        "هیچ ورودی از این اتصال فرستاده نمی‌شود: هر دستگاه جداگانه وارد می‌شود",
+                    )
                 } else {
                     val at = peer.loginsAt?.let { " · ${syncedAgo(it)}" }.orEmpty()
                     FixText.t("Sign-ins shared: ${LinkedText.services(peer.logins)}$at", "ورودهای مشترک: ${LinkedText.services(peer.logins)}$at")

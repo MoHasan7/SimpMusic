@@ -285,6 +285,8 @@ fun runDesktopApp(args: Array<String> = emptyArray()) {
     changeLanguageNative(language)
 
     VersionManager.initialize()
+    // SimpMusic Fix: "Sign in with Google in a private window" on the log-in screen.
+    com.maxrave.simpmusic.fix.signin.PrivateWindowSignIn.install()
     configLastfm(BuildKonfig.lastfmApiKey, BuildKonfig.lastfmSecret)
     if (BuildKonfig.sentryDsn.isNotEmpty()) {
         val installationId = machineId()
