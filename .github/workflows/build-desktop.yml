@@ -151,12 +151,14 @@ jobs:
           foreach ($a in 'kotlinx-serialization-json-jvm','kotlinx-serialization-core-jvm') {
             Invoke-WebRequest -Uri "https://repo1.maven.org/maven2/org/jetbrains/kotlinx/$a/1.7.3/$a-1.7.3.jar" -OutFile "$a.jar"
           }
+          # kotlinc.bat splits a ';' classpath, so the two jars are unpacked into one folder for compiling.
+          foreach ($a in 'kotlinx-serialization-json-jvm','kotlinx-serialization-core-jvm') { Copy-Item "$a.jar" "$a.zip"; Expand-Archive "$a.zip" -DestinationPath kxcp -Force }
           $cp = "kotlinx-serialization-json-jvm.jar;kotlinx-serialization-core-jvm.jar"
-          & kc/kotlinc/bin/kotlinc.bat -cp $cp composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/signin/LemonHandoff.kt fix/ci/LemonHandoffCheck.kt -include-runtime -d handoff-check.jar
+          & kc/kotlinc/bin/kotlinc.bat -cp kxcp composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/signin/LemonHandoff.kt fix/ci/LemonHandoffCheck.kt -include-runtime -d handoff-check.jar
           if ($LASTEXITCODE -ne 0) { exit 1 }
           java -cp "handoff-check.jar;$cp" LemonHandoffCheckKt docs/lemon-handoff-vectors.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
-          & kc/kotlinc/bin/kotlinc.bat -cp $cp composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/DesktopUpdateCore.kt composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt fix/ci/DesktopUpdateCheck.kt -include-runtime -d desktop-check.jar
+          & kc/kotlinc/bin/kotlinc.bat -cp kxcp composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/DesktopUpdateCore.kt composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt fix/ci/DesktopUpdateCheck.kt -include-runtime -d desktop-check.jar
           if ($LASTEXITCODE -ne 0) { exit 1 }
           # The desktop and Android copies of the patch applier must stay identical.
           $a = Get-Content -Raw composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt

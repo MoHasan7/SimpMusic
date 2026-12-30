@@ -86,8 +86,8 @@ fun FixLemonSignInCard(
             Text(
                 text =
                     FixText.t(
-                        "Lemon wasn't found on this computer. Open Lemon › menu › \"Sign in for SimpMusic\" and paste this:",
-                        "لمون روی این کامپیوتر پیدا نشد. لمون را باز کنید › منو › «ورود برای SimpMusic» و این را بچسبانید:",
+                        "Lemon wasn't found on this computer. Open Lemon › Settings › SimpMusic › \"Sign in for SimpMusic\" and paste this:",
+                        "لمون روی این کامپیوتر پیدا نشد. لمون را باز کنید › تنظیمات › SimpMusic › «ورود برای SimpMusic» و این را بچسبانید:",
                     ),
                 style = typo().bodySmall,
             )

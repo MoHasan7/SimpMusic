@@ -8,7 +8,7 @@ comes from the phone and nothing goes over the network: the handoff is one HTTP 
 
 The same document is kept in both repositories (SimpMusic: `docs/lemon-handoff.md`, Lemon:
 `docs/simpmusic-handoff.md`), and both check the same test vectors in CI
-(`docs/lemon-handoff-vectors.json`; SimpMusic `fix/ci/LemonHandoffCheck.kt`, Lemon
+(SimpMusic `docs/lemon-handoff-vectors.json` = Lemon `docs/simpmusic-handoff-vectors.json`; SimpMusic `fix/ci/LemonHandoffCheck.kt`, Lemon
 `cargo test simpsign`). Reference implementation and vector generator:
 SimpMusic `fix/ci/lemon_handoff_vectors.py`, Lemon `tools/simpmusic_handoff_vectors.py` (identical).
 
@@ -20,7 +20,7 @@ SimpMusic `fix/ci/lemon_handoff_vectors.py`, Lemon `tools/simpmusic_handoff_vect
    `lemon://` protocol registration (`HKCU\Software\Classes\lemon\shell\open\command`, written by
    Lemon's installer and by Lemon itself at start), `%LOCALAPPDATA%\Programs\Lemon\lemon.exe`, or a
    path picked with "Find lemon.exe…". Without Lemon the card shows the pairing text
-   `SMLH1:<port>:<code>` to paste into Lemon › menu › **Sign in for SimpMusic**.
+   `SMLH1:<port>:<code>` to paste into Lemon › Settings › SimpMusic › **Sign in for SimpMusic**.
    Lemon also accepts `lemon://simpmusic-signin?port=<port>&code=<code>`.
 3. Lemon calls `GET /smlh1/hello?n=<nonce>` and checks the proof, so it knows the listener has the
    code before the user signs in (a wrong or expired code is reported at once).

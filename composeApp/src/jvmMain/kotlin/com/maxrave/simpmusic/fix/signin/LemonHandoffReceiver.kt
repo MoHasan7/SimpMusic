@@ -6,7 +6,7 @@
  * 1. A one-time HTTP listener opens on 127.0.0.1 only, on a port the OS picks, with a fresh 20-byte
  *    code. Lemon is started with `--simpmusic-signin <port> <code>` when lemon.exe is found (the
  *    lemon:// protocol registration, %LOCALAPPDATA%\Programs\Lemon, or a remembered path); otherwise
- *    the card shows "SMLH1:<port>:<code>" to paste into Lemon › Sign in for SimpMusic.
+ *    the card shows "SMLH1:<port>:<code>" to paste into Lemon › Settings › SimpMusic › Sign in for SimpMusic.
  * 2. Lemon proves it has the code (GET /smlh1/hello, HMAC) and later POSTs exactly one AES-256-GCM
  *    payload made with the code-derived key, bound to this port. Requests that carry an Origin header
  *    (a web page) or another Host (DNS rebinding) are refused before anything is read.
