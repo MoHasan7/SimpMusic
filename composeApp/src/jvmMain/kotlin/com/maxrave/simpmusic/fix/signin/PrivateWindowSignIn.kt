@@ -287,7 +287,7 @@ object PrivateWindowSignIn : DesktopSignIn {
     private fun browserSocket(port: Int): String? =
         runCatching {
             local.newCall(Request.Builder().url("http://127.0.0.1:$port/json/version").build()).execute().use { r ->
-                json.parseToJsonElement(r.body.string()).jsonObject["webSocketDebuggerUrl"]?.jsonPrimitive?.contentOrNull
+                json.parseToJsonElement((r.body?.string() ?: return@use null)).jsonObject["webSocketDebuggerUrl"]?.jsonPrimitive?.contentOrNull
             }
         }.getOrNull()
 

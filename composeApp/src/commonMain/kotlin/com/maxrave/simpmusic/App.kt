@@ -1209,6 +1209,9 @@ fun App(
 
                 com.maxrave.simpmusic.fix.update.FixUpdateProgressDialog()
 
+                // SimpMusic Fix: once, offer the local proxy (127.0.0.1:10810) when it is open and no proxy is set.
+                com.maxrave.simpmusic.fix.proxy.LocalProxySuggestionHost()
+
                 // SimpMusic Fix: "Pick the song to save" asked for from the island (its "More options…").
                 com.maxrave.simpmusic.fix.recognize.RecognizedPickerHost(
                     onSearch = { query ->

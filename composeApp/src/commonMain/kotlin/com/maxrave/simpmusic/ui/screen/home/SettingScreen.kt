@@ -771,6 +771,9 @@ fun SettingScreen(
     // SimpMusic Fix: result line of Settings › Proxy › Test connection.
     var proxyTestResult by remember { mutableStateOf<String?>(null) }
     var proxyTesting by remember { mutableStateOf(false) }
+    // SimpMusic Fix: the local proxy preset (127.0.0.1:10810, SOCKS5/HTTP detected).
+    var localProxyResult by remember { mutableStateOf<String?>(null) }
+    var localProxyBusy by remember { mutableStateOf(false) }
     val secureDnsProvider by viewModel.secureDnsProvider.collectAsStateWithLifecycle()
     val secureDnsCustomUrl by viewModel.secureDnsCustomUrl.collectAsStateWithLifecycle()
     val offlineOnly by viewModel.offlineOnly.collectAsStateWithLifecycle()
@@ -1702,8 +1705,30 @@ fun SettingScreen(
                                         ),
                                     confirm =
                                         FixText.t("Use", "استفاده") to { state ->
-                                            val r = ProxyLink.parse(state.textField?.value.orEmpty())
-                                            if (r is ProxyLinkResult.Ok) {
+                                            val pasted = state.textField?.value.orEmpty()
+                                            val r = ProxyLink.parse(pasted)
+                                            if (r is ProxyLinkResult.Ok && !pasted.contains("://") &&
+                                                com.maxrave.simpmusic.fix.proxy.LocalProxy.isLoopback(r.host)
+                                            ) {
+                                                // SimpMusic Fix: a bare local host:port (v2rayN-style mixed port) - detect
+                                                // whether it speaks SOCKS5 or HTTP instead of assuming SOCKS5.
+                                                coroutineScope.launch {
+                                                    val kind =
+                                                        runCatching {
+                                                            com.maxrave.simpmusic.fix.proxy.probeProxyPort(r.host, r.port, r.username, r.password)?.best
+                                                        }.getOrNull() ?: r.kind
+                                                    viewModel.setProxy(
+                                                        if (kind == ProxyLinkKind.HTTP) DataStoreManager.ProxyType.PROXY_TYPE_HTTP else DataStoreManager.ProxyType.PROXY_TYPE_SOCKS,
+                                                        r.host,
+                                                        r.port,
+                                                    )
+                                                    viewModel.setProxyCredentials(r.username, r.password)
+                                                    viewModel.setUsingProxy(true)
+                                                    proxyTestResult = null
+                                                    val name = if (kind == ProxyLinkKind.HTTP) "HTTP" else "SOCKS5"
+                                                    viewModel.makeToast(FixText.t("Proxy saved: $name ${r.host}:${r.port} (detected)", "پروکسی ذخیره شد: $name ${r.host}:${r.port} (تشخیص خودکار)"))
+                                                }
+                                            } else if (r is ProxyLinkResult.Ok) {
                                                 viewModel.setProxy(
                                                     if (r.kind == ProxyLinkKind.HTTP) {
                                                         DataStoreManager.ProxyType.PROXY_TYPE_HTTP
@@ -1724,6 +1749,36 @@ fun SettingScreen(
                                     dismiss = runBlocking { getString(Res.string.cancel) },
                                 ),
                             )
+                        },
+                    )
+                    // SimpMusic Fix: one tap for a v2rayN / Lemon style local proxy; the port's protocol is detected.
+                    SettingItem(
+                        title = com.maxrave.simpmusic.fix.proxy.LocalProxy.label,
+                        subtitle =
+                            localProxyResult
+                                ?: FixText.t(
+                                    "One tap for the local proxy of v2rayN / Lemon. SOCKS5 or HTTP is detected automatically.",
+                                    "یک لمس برای پروکسی محلی v2rayN یا Lemon. نوع SOCKS5 یا HTTP خودکار تشخیص داده می‌شود.",
+                                ),
+                        badge = { NewBadgeFor("local_proxy") },
+                        onClick = {
+                            FixNew.markSeen("local_proxy")
+                            if (!localProxyBusy) {
+                                localProxyBusy = true
+                                localProxyResult = FixText.t("Detecting SOCKS5 / HTTP…", "در حال تشخیص SOCKS5 / HTTP…")
+                                coroutineScope.launch {
+                                    val (saved, line) =
+                                        runCatching { com.maxrave.simpmusic.fix.proxy.LocalProxy.applyPreset() }
+                                            .getOrElse { false to (it.message ?: it::class.simpleName.orEmpty()) }
+                                    localProxyResult = line
+                                    if (saved) {
+                                        // Re-reads type/host/port into this screen and turns the proxy on.
+                                        viewModel.setUsingProxy(true)
+                                        proxyTestResult = null
+                                    }
+                                    localProxyBusy = false
+                                }
+                            }
                         },
                     )
                     SettingItem(

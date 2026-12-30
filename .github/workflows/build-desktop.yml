@@ -110,6 +110,25 @@ jobs:
           java -jar proxy-check.jar
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
+      - name: Check the local-proxy probe against a real Xray mixed port (v2rayN-style 127.0.0.1:10810)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/XTLS/Xray-core/releases/latest/download/Xray-windows-64.zip -OutFile xray.zip
+          Expand-Archive xray.zip -DestinationPath xray -Force
+          '{"log":{"loglevel":"warning"},"inbounds":[{"listen":"127.0.0.1","port":10810,"protocol":"socks","settings":{"udp":true,"auth":"noauth"}},{"listen":"127.0.0.1","port":10811,"protocol":"http","settings":{}}],"outbounds":[{"protocol":"freedom"}]}' | Set-Content -Encoding ascii xray-ci.json
+          $x = Start-Process -FilePath xray/xray.exe -ArgumentList "run","-c","xray-ci.json" -PassThru -NoNewWindow
+          Start-Sleep -Seconds 3
+          & kc/kotlinc/bin/kotlinc.bat composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyProbeTypes.kt composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyLink.kt composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyProbeIo.kt fix/ci/ProxyProbeCheck.kt -include-runtime -d probe-check.jar
+          if ($LASTEXITCODE -ne 0) { Stop-Process -Id $x.Id -Force; exit 1 }
+          java -jar probe-check.jar 10810:mixed 10811:http 10899:closed
+          $code = $LASTEXITCODE
+          Stop-Process -Id $x.Id -Force
+          if ($code -ne 0) { exit 1 }
+          # The Android copy of the probe must stay identical.
+          $a = Get-Content -Raw composeApp/src/androidMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyProbeIo.kt
+          $j = Get-Content -Raw composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/proxy/ProxyProbeIo.kt
+          if (($a -replace '(?s)/\*.*?\*/','') -ne ($j -replace '(?s)/\*.*?\*/','')) { Write-Error "androidMain ProxyProbeIo.kt differs from jvmMain"; exit 1 }
+
       - name: Build the Windows app (portable folder + MSI)
         run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --no-configuration-cache --stacktrace
 
@@ -144,6 +163,8 @@ jobs:
             echo
             echo "- **MSI**: installs for your user only (no admin). Start menu: SimpMusic Fix."
             echo "- **Portable zip**: unzip, open the folder, run \`SimpMusic Fix.exe\`."
+            echo
+            echo "Local proxy: Settings › Proxy › \"Local proxy 127.0.0.1:10810\" (v2rayN / Lemon style) detects SOCKS5 or HTTP on that port by itself; offered once at first start when the port is open. \"Test connection\" also shows which type works on the port (SOCKS5 ✓ · HTTP ✓)."
             echo
             echo "Proxy: Settings › Proxy (HTTP or SOCKS5, optional username/password). Every connection the app makes uses it, playback included. \"Paste proxy link\" accepts tg://socks, https://t.me/socks, socks5:// and http:// links; \"Test connection\" checks YouTube Music through it."
             echo
