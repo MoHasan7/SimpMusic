@@ -95,7 +95,7 @@ jobs:
 
       - name: Stage libmpv (prebuilt, checksum-verified)
         run: |
-          ./gradlew :composeApp:mpvSetupAll
+          ./gradlew :composeApp:mpvSetupAll --no-configuration-cache
           ls -la mpv-natives/windows-x64 | head
 
       - name: Check the proxy-link parser
@@ -105,7 +105,7 @@ jobs:
           java -jar proxy-check.jar
 
       - name: Build the Windows app (portable folder + MSI)
-        run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --stacktrace
+        run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --no-configuration-cache --stacktrace
 
       - name: Collect the packages
         run: |

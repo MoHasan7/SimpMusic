@@ -14,6 +14,11 @@
 name: Build SimpMusic Fix
 on:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish a GitHub Release (phones update from it). Off = compile check only."
+        type: boolean
+        default: true
 
 jobs:
   build:
@@ -168,7 +173,7 @@ jobs:
 
       - name: Publish as a GitHub Release (the app updates from it)
         # Only builds signed with the saved key: one signed with a fresh key cannot update the app.
-        if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') == '' }}
+        if: ${{ hashFiles('key-out/SIGNING_KEYSTORE.txt') == '' && inputs.publish != false }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |

@@ -1,0 +1,671 @@
+diff --git a/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt b/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt
+index 7769c3b..bd671f8 100644
+--- a/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt
++++ b/data/src/androidMain/kotlin/com/maxrave/data/librarysync/LibrarySyncPhoneRepositoryImpl.kt
+@@ -64,6 +64,7 @@ private const val ACCESS_LOCAL_NETWORK = "android.permission.ACCESS_LOCAL_NETWOR
+ // rest goes in the next run.
+ private const val MAX_BATCHES = 50
+ private const val UNPAIR_TIMEOUT_MS = 8_000L
++private const val SIGN_OUT_TIMEOUT_MS = 20_000L
+ 
+ /**
+  * The phone's side of library sync: drives every round. Changes made while the computer is away wait
+@@ -102,7 +103,23 @@ internal class LibrarySyncPhoneRepositoryImpl(
+             prefs.state.collect { saved ->
+                 _state.update { state ->
+                     state.copy(
+-                        peers = listOfNotNull(saved.desktop?.let { SyncPeer(it.desktopId, it.name, it.os, saved.lastSyncAt) }),
++                        peers =
++                            listOfNotNull(
++                                saved.desktop?.let {
++                                    SyncPeer(
++                                        id = it.desktopId,
++                                        name = it.name,
++                                        os = it.os,
++                                        lastSyncAt = saved.lastSyncAt,
++                                        pairedAt = it.pairedAt,
++                                        lastSeenAt = it.lastSeenAt,
++                                        lastSeenHost = it.lastSeenHost,
++                                        logins = it.loginsSent.toServices(),
++                                        loginsAt = it.loginsSentAt,
++                                        signOutPendingSince = it.signOutPendingSince,
++                                    )
++                                },
++                            ),
+                         lastSyncAt = saved.lastSyncAt,
+                     )
+                 }
+@@ -141,6 +158,7 @@ internal class LibrarySyncPhoneRepositoryImpl(
+                             port = grant.port,
+                             preferredHost = host,
+                             hosts = (listOf(host) + grant.addresses).distinct(),
++                            pairedAt = nowMillis(),
+                         ),
+                     lastServerSeq = 0,
+                     pendingSettings = null,
+@@ -176,6 +194,12 @@ internal class LibrarySyncPhoneRepositoryImpl(
+             try {
+                 val target = desktop.toTarget()
+                 val at = locate(target) ?: return
++                // SimpMusic Fix: a sign-out the user asked for while the computer was away goes first,
++                // and nothing else is sent to a computer whose session is ending.
++                if (desktop.signOutPendingSince != null) {
++                    sendSignOut(target, at, desktop.signOutPendingSince)
++                    return
++                }
+                 for (batch in 0 until MAX_BATCHES) {
+                     val request = engine.nextRequest()
+                     val body = syncJson.encodeToString(SyncRequest.serializer(), request).encodeToByteArray()
+@@ -233,7 +257,15 @@ internal class LibrarySyncPhoneRepositoryImpl(
+         }
+         prefs.update { saved ->
+             val desktop = saved.desktop ?: return@update saved
+-            saved.copy(desktop = desktop.copy(port = at.port, hosts = (listOf(at.host) + at.addresses).distinct()))
++            saved.copy(
++                desktop =
++                    desktop.copy(
++                        port = at.port,
++                        hosts = (listOf(at.host) + at.addresses).distinct(),
++                        lastSeenAt = nowMillis(),
++                        lastSeenHost = at.host,
++                    ),
++            )
+         }
+         return at
+     }
+@@ -283,7 +315,77 @@ internal class LibrarySyncPhoneRepositoryImpl(
+         val payload = loginSyncJson.encodeToString(LoginBundle.serializer(), loginStore.bundle(services)).encodeToByteArray()
+         val reply = transport { client.logins(target, at, payload) }
+         val ack = loginSyncJson.decodeFromString(LoginSyncAck.serializer(), reply.decodeToString())
+-        return ack.services.mapNotNull { name -> LoginSyncService.entries.firstOrNull { it.name == name } }
++        val taken = ack.services.mapNotNull { name -> LoginSyncService.entries.firstOrNull { it.name == name } }
++        if (taken.isNotEmpty()) {
++            val now = nowMillis()
++            prefs.update { saved ->
++                val d = saved.desktop ?: return@update saved
++                saved.copy(desktop = d.copy(loginsSent = (d.loginsSent + taken.map { it.name }).distinct(), loginsSentAt = now))
++            }
++        }
++        return taken
++    }
++
++    // ===== SimpMusic Fix: ending the computer's linked session =====
++
++    override suspend fun signOutComputer(): Boolean {
++        val since =
++            prefs.update { saved ->
++                val d = saved.desktop ?: return@update saved
++                saved.copy(desktop = d.copy(signOutPendingSince = d.signOutPendingSince ?: nowMillis()))
++            }.desktop?.signOutPendingSince ?: throw LibrarySyncException(LibrarySyncProblem.FAILED, "not paired")
++        if (!hasLocalNetwork()) return false
++        return rounds.withLock {
++            val desktop = prefs.current().desktop ?: return@withLock true
++            withTimeoutOrNull(SIGN_OUT_TIMEOUT_MS) {
++                try {
++                    val target = desktop.toTarget()
++                    val at = client.locate(target)
++                    when {
++                        at == null -> false
++                        at.revoked -> {
++                            // The computer already removed this phone itself.
++                            forget()
++                            true
++                        }
++                        else -> sendSignOut(target, at, since)
++                    }
++                } catch (e: Exception) {
++                    if (e is CancellationException) throw e
++                    Logger.e(TAG, "sign-out: computer not reached, kept pending", e)
++                    false
++                }
++            } ?: false
++        }
++    }
++
++    /** Sends the order to a computer [at] answered with this phone's key; forgets the pairing once it confirms. */
++    private suspend fun sendSignOut(
++        target: PairedTarget,
++        at: LocatedDesktop,
++        since: Long,
++    ): Boolean =
++        try {
++            val ack = client.signOut(target, at, since)
++            Logger.i(TAG, "sign-out confirmed by the computer: removed ${ack.wiped.joinToString().ifEmpty { "nothing" }}")
++            forget()
++            _state.update { it.copy(problem = null, problemDetail = null) }
++            true
++        } catch (e: PairedSyncException) {
++            Logger.e(TAG, "sign-out failed: ${e.kind}", e)
++            if (e.kind == PairedSyncException.Kind.REFUSED && client.locate(target)?.revoked == true) {
++                forget()
++                true
++            } else {
++                false
++            }
++        }
++
++    override suspend fun cancelPendingSignOut() {
++        prefs.update { saved ->
++            val d = saved.desktop ?: return@update saved
++            saved.copy(desktop = d.copy(signOutPendingSince = null))
++        }
+     }
+ 
+     // ===== Helpers =====
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/librarysync/SyncPrefs.kt b/data/src/commonMain/kotlin/com/maxrave/data/librarysync/SyncPrefs.kt
+index deaf356..911fc92 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/librarysync/SyncPrefs.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/librarysync/SyncPrefs.kt
+@@ -61,6 +61,16 @@ internal data class PairedDesktop(
+     val preferredHost: String,
+     /** Every address the computer last reported; IPs are not static, so this is refreshed each round. */
+     val hosts: List<String>,
++    // SimpMusic Fix (linked sessions). Defaults keep files written before them readable.
++    val pairedAt: Long? = null,
++    /** Last time the computer answered with this phone's key, and the address it answered on. */
++    val lastSeenAt: Long? = null,
++    val lastSeenHost: String? = null,
++    /** Sign-ins the computer accepted from this phone (service names), and when. */
++    val loginsSent: List<String> = emptyList(),
++    val loginsSentAt: Long? = null,
++    /** The user ended the session while the computer was away; retried until it answers. */
++    val signOutPendingSince: Long? = null,
+ )
+ 
+ /** A phone, as the computer remembers it. */
+@@ -72,6 +82,23 @@ internal data class PairedPhone(
+     val keyHex: String,
+     val since: Long,
+     val lastSyncAt: Long? = null,
++    // SimpMusic Fix (linked sessions).
++    val lastSeenAt: Long? = null,
++    val lastSeenHost: String? = null,
++    /** Sign-ins taken from this phone (service names), when, the Google accounts in them, and
++     *  SHA-256 fingerprints of the secrets (never the secrets), so a sign-out removes exactly those. */
++    val loginsFrom: List<String> = emptyList(),
++    val loginsAt: Long? = null,
++    val loginEmails: List<String> = emptyList(),
++    val loginFingerprints: List<String> = emptyList(),
++)
++
++/** SimpMusic Fix: the last time a phone ended this computer's session, for a notice on the computer. */
++@Serializable
++internal data class RemoteSignOutRecord(
++    val phoneName: String,
++    val at: Long,
++    val wiped: List<String>,
+ )
+ 
+ @Serializable
+@@ -94,6 +121,8 @@ internal data class SyncPrefsState(
+     val dismissedSettingsAt: Long = 0,
+     /** The copies earlier pairings made of playlists both devices had were cleaned up (once per device). */
+     val playlistsDeduped: Boolean = false,
++    /** SimpMusic Fix: computer only, the last remote sign-out not yet acknowledged here. */
++    val remoteSignOut: RemoteSignOutRecord? = null,
+ ) {
+     val paired: Boolean get() = desktop != null || phones.isNotEmpty()
+ }
+@@ -155,3 +184,7 @@ internal class SyncPrefs(
+         val json = Json { ignoreUnknownKeys = true }
+     }
+ }
++
++/** SimpMusic Fix: service names back to the enum, unknown names dropped. */
++internal fun List<String>.toServices(): List<com.maxrave.domain.data.model.loginsync.LoginSyncService> =
++    mapNotNull { name -> com.maxrave.domain.data.model.loginsync.LoginSyncService.entries.firstOrNull { it.name == name } }
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/loginsync/LoginSyncStore.kt b/data/src/commonMain/kotlin/com/maxrave/data/loginsync/LoginSyncStore.kt
+index 45d2c9c..6831288 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/loginsync/LoginSyncStore.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/loginsync/LoginSyncStore.kt
+@@ -86,6 +86,63 @@ internal class LoginSyncStore(
+             }
+         }
+ 
++    /**
++     * SimpMusic Fix (linked sessions): removes from this device the sign-ins a paired phone sent, and
++     * nothing else. YouTube: every account row whose email came in the bundle (each holds a copy of the
++     * cookie), and the active cookie when its account is one of them or the cookie itself is the one
++     * received. Spotify / Last.fm: only when the stored secret is still the one received ([isReceived]
++     * compares fingerprints), so a sign-in made on this computer afterwards is left alone.
++     */
++    suspend fun wipeReceived(
++        youtubeEmails: List<String>,
++        isReceived: (String) -> Boolean,
++    ): List<LoginSyncService> =
++        buildList {
++            val emails = youtubeEmails.map { it.lowercase() }.toSet()
++            val accounts = localDataSource.getGoogleAccounts()
++            val used = accounts.firstOrNull { it.isUsed }
++            val cookie = dataStore.cookie.first()
++            var youtube = false
++            accounts.forEach { account ->
++                val cookieCopy = account.netscapeCookie
++                if (account.email.lowercase() in emails || (!cookieCopy.isNullOrEmpty() && isReceived(cookieCopy))) {
++                    localDataSource.deleteGoogleAccount(account.email)
++                    youtube = true
++                }
++            }
++            val activeFromPhone = (used != null && used.email.lowercase() in emails) || (cookie.isNotEmpty() && isReceived(cookie))
++            if (activeFromPhone && cookie.isNotEmpty()) {
++                dataStore.putString("AccountName", "")
++                dataStore.putString("AccountThumbUrl", "")
++                dataStore.setLoggedIn(false)
++                dataStore.setCookie("", null)
++                dataStore.setSyncFollowToYouTube(false)
++                commonRepository.writeTextToFile("", "${fileDir()}/ytdlp-cookie.txt")
++                youtube = true
++            }
++            if (youtube) add(LoginSyncService.YOUTUBE)
++
++            val spDc = dataStore.spdc.first()
++            if (spDc.isNotEmpty() && isReceived(spDc)) {
++                dataStore.setSpdc("")
++                dataStore.setSpotifyLyrics(false)
++                dataStore.setSpotifyCanvas(false)
++                dataStore.setSpotifyClientToken("")
++                dataStore.setSpotifyClientTokenExpires(0)
++                dataStore.setSpotifyPersonalToken("")
++                dataStore.setSpotifyPersonalTokenExpires(0)
++                add(LoginSyncService.SPOTIFY)
++            }
++
++            val lastfmKey = dataStore.lastfmSessionKey.first()
++            if (lastfmKey.isNotEmpty() && isReceived(lastfmKey)) {
++                dataStore.setLastfmSession(sessionKey = "", username = "")
++                dataStore.setLastfmScrobbleEnabled(false)
++                add(LoginSyncService.LASTFM)
++            }
++            Logger.i("Auth", "Linked session ended by the phone: removed ${joinToString { it.name }.ifEmpty { "nothing (already signed out)" }}")
++        }
++
+     /**
+      * Mirrors SettingsViewModel.setUsedAccount. Order matters: the account rows go in BEFORE the
+      * cookie, because CommonRepositoryImpl rewrites the yt-dlp cookie file from the used account the
+@@ -118,3 +175,14 @@ private fun GoogleAccountWire.toEntity() =
+         isUsed = isUsed,
+         netscapeCookie = netscapeCookie,
+     )
++
++/** SimpMusic Fix: the secrets in a bundle, for [LoginSyncStore.wipeReceived] fingerprints. */
++internal fun LoginBundle.secrets(): List<String> =
++    buildList {
++        youtube?.let { yt ->
++            if (yt.cookie.isNotEmpty()) add(yt.cookie)
++            yt.accounts.forEach { account -> account.netscapeCookie?.takeIf { it.isNotEmpty() }?.let { add(it) } }
++        }
++        spotifySpDc?.takeIf { it.isNotEmpty() }?.let { add(it) }
++        lastfm?.sessionKey?.takeIf { it.isNotEmpty() }?.let { add(it) }
++    }
+diff --git a/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt b/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt
+index 207a836..97905d5 100644
+--- a/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt
++++ b/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/LibrarySyncHostRepositoryImpl.kt
+@@ -25,12 +25,14 @@ import com.maxrave.data.loginsync.LoginBundle
+ import com.maxrave.data.loginsync.LoginSyncAck
+ import com.maxrave.data.loginsync.LoginSyncStore
+ import com.maxrave.data.loginsync.loginSyncJson
++import com.maxrave.data.loginsync.secrets
+ import com.maxrave.data.loginsync.services
+ import com.maxrave.domain.data.model.librarysync.LibrarySyncPairingState
+ import com.maxrave.domain.data.model.librarysync.LibrarySyncProblem
+ import com.maxrave.domain.data.model.librarysync.LibrarySyncState
+ import com.maxrave.domain.data.model.librarysync.PendingSettings
+ import com.maxrave.domain.data.model.librarysync.ReceivedLogins
++import com.maxrave.domain.data.model.librarysync.RemoteSignOut
+ import com.maxrave.domain.data.model.librarysync.SyncPeer
+ import com.maxrave.domain.data.model.loginsync.LoginSyncService
+ import com.maxrave.domain.data.model.loginsync.NetAddress
+@@ -55,6 +57,7 @@ import kotlinx.coroutines.withTimeoutOrNull
+ import org.simpmusic.loginsync.PairedSyncServer
+ import org.simpmusic.loginsync.PairedSyncWire
+ import org.simpmusic.loginsync.PhoneHello
++import org.simpmusic.loginsync.SignOutAck
+ import org.simpmusic.loginsync.SyncPairInvite
+ import org.simpmusic.loginsync.keyFromHex
+ import org.simpmusic.loginsync.newPairingKey
+@@ -97,6 +100,10 @@ internal class LibrarySyncHostRepositoryImpl(
+     private val _pendingSettings = MutableStateFlow<PendingSettings?>(null)
+     override val pendingSettings: StateFlow<PendingSettings?> = _pendingSettings.asStateFlow()
+ 
++    // SimpMusic Fix (linked sessions)
++    private val _remoteSignOut = MutableStateFlow<RemoteSignOut?>(null)
++    override val remoteSignOut: StateFlow<RemoteSignOut?> = _remoteSignOut.asStateFlow()
++
+     private val _pendingLogins = MutableStateFlow<ReceivedLogins?>(null)
+     override val pendingLogins: StateFlow<ReceivedLogins?> = _pendingLogins.asStateFlow()
+ 
+@@ -119,8 +126,25 @@ internal class LibrarySyncHostRepositoryImpl(
+         scope.launch {
+             prefs.state.collect { saved ->
+                 _state.update { state ->
+-                    state.copy(peers = saved.phones.map { SyncPeer(it.phoneId, it.name, it.os, it.lastSyncAt) }, lastSyncAt = saved.lastSyncAt)
++                    state.copy(
++                        peers =
++                            saved.phones.map {
++                                SyncPeer(
++                                    id = it.phoneId,
++                                    name = it.name,
++                                    os = it.os,
++                                    lastSyncAt = it.lastSyncAt,
++                                    pairedAt = it.since,
++                                    lastSeenAt = it.lastSeenAt,
++                                    lastSeenHost = it.lastSeenHost,
++                                    logins = it.loginsFrom.toServices(),
++                                    loginsAt = it.loginsAt,
++                                )
++                            },
++                        lastSyncAt = saved.lastSyncAt,
++                    )
+                 }
++                _remoteSignOut.value = saved.remoteSignOut?.let { RemoteSignOut(it.phoneName, it.at, it.wiped.toServices()) }
+                 _pendingSettings.value =
+                     saved.pendingSettings?.let { PendingSettings(saved.pendingSettingsFrom.orEmpty(), it.changedAt, it.values.size, it.values.keys.toList()) }
+             }
+@@ -356,7 +380,11 @@ internal class LibrarySyncHostRepositoryImpl(
+                     loginAnswer = answer
+                     _pendingLogins.value = ReceivedLogins(phone.name, offered)
+                     // Answered before the phone stops waiting (its request gives up after 120 s).
+-                    if (withTimeoutOrNull(LOGIN_ANSWER_MS) { answer.await() } == true) loginStore.restore(bundle) else emptyList()
++                    if (withTimeoutOrNull(LOGIN_ANSWER_MS) { answer.await() } == true) {
++                        loginStore.restore(bundle).also { restored -> rememberLoginsFrom(phoneId, bundle, restored) }
++                    } else {
++                        emptyList()
++                    }
+                 } finally {
+                     loginAnswer = null
+                     _pendingLogins.value = null
+@@ -369,4 +397,82 @@ internal class LibrarySyncHostRepositoryImpl(
+     override fun answerLogins(accept: Boolean) {
+         loginAnswer?.complete(accept)
+     }
++
++    // ===== SimpMusic Fix: linked sessions =====
++
++    /** What a phone's sign-ins were, kept so ending its session removes exactly those (fingerprints only). */
++    private suspend fun rememberLoginsFrom(
++        phoneId: String,
++        bundle: LoginBundle,
++        restored: List<LoginSyncService>,
++    ) {
++        if (restored.isEmpty()) return
++        val emails =
++            if (LoginSyncService.YOUTUBE in restored) bundle.youtube?.accounts?.map { it.email }.orEmpty() else emptyList()
++        val prints = bundle.secrets().map { sha256Hex(it) }
++        val now = nowMillis()
++        prefs.update { saved ->
++            saved.copy(
++                phones =
++                    saved.phones.map { phone ->
++                        if (phone.phoneId != phoneId) {
++                            phone
++                        } else {
++                            phone.copy(
++                                loginsFrom = (phone.loginsFrom + restored.map { it.name }).distinct(),
++                                loginsAt = now,
++                                loginEmails = (phone.loginEmails + emails).distinct(),
++                                // The newest first, capped: old fingerprints of rotated secrets are useless.
++                                loginFingerprints = (prints + phone.loginFingerprints).distinct().take(64),
++                            )
++                        }
++                    },
++            )
++        }
++    }
++
++    override suspend fun onSignOut(
++        phoneId: String,
++        order: ByteArray,
++    ): ByteArray {
++        val phone = prefs.current().phones.firstOrNull { it.phoneId == phoneId }
++        val wiped =
++            if (phone == null) {
++                emptyList()
++            } else {
++                val prints = phone.loginFingerprints.toSet()
++                loginStore.wipeReceived(phone.loginEmails) { secret -> sha256Hex(secret) in prints }
++            }
++        if (phone != null) {
++            prefs.update { saved ->
++                saved.copy(remoteSignOut = RemoteSignOutRecord(phone.name, nowMillis(), wiped.map { it.name }))
++            }
++        }
++        Logger.i(TAG, "linked session ended by ${phone?.os ?: "an unknown phone"}: removed ${wiped.joinToString { it.name }.ifEmpty { "nothing" }}")
++        return loginSyncJson.encodeToString(SignOutAck.serializer(), SignOutAck(wiped.map { it.name })).encodeToByteArray()
++    }
++
++    override suspend fun onSeen(
++        phoneId: String,
++        remoteHost: String,
++    ) {
++        val now = nowMillis()
++        val phone = prefs.state.value.phones.firstOrNull { it.phoneId == phoneId } ?: return
++        // At most one write a minute, unless the phone shows up from a new address.
++        if (phone.lastSeenHost == remoteHost && now - (phone.lastSeenAt ?: 0) < 60_000) return
++        prefs.update { saved ->
++            saved.copy(phones = saved.phones.map { if (it.phoneId == phoneId) it.copy(lastSeenAt = now, lastSeenHost = remoteHost) else it })
++        }
++    }
++
++    override suspend fun acknowledgeRemoteSignOut() {
++        prefs.update { it.copy(remoteSignOut = null) }
++    }
+ }
++
++/** SimpMusic Fix: SHA-256 of a secret, hex. Only fingerprints are kept, never the secret itself. */
++private fun sha256Hex(text: String): String =
++    java.security.MessageDigest
++        .getInstance("SHA-256")
++        .digest(text.encodeToByteArray())
++        .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/librarysync/LibrarySync.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/librarysync/LibrarySync.kt
+index c7b6466..969065e 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/librarysync/LibrarySync.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/librarysync/LibrarySync.kt
+@@ -29,6 +29,23 @@ data class SyncPeer(
+     val os: String,
+     /** Epoch milliseconds of the last round with this peer. */
+     val lastSyncAt: Long? = null,
++    // SimpMusic Fix (linked sessions): shown in the session list.
++    val pairedAt: Long? = null,
++    val lastSeenAt: Long? = null,
++    /** LAN address the other device last used (no geolocation: nothing leaves the local network). */
++    val lastSeenHost: String? = null,
++    /** Sign-ins shared over this link: phone side = accepted by the computer; computer side = taken from the phone. */
++    val logins: List<LoginSyncService> = emptyList(),
++    val loginsAt: Long? = null,
++    /** Phone side: the user ended this session while the computer was away; it runs when they meet. */
++    val signOutPendingSince: Long? = null,
++)
++
++/** SimpMusic Fix: a phone ended this computer's linked session. */
++data class RemoteSignOut(
++    val phoneName: String,
++    val at: Long,
++    val wiped: List<LoginSyncService>,
+ )
+ 
+ /** Why the last round did not happen, worded so the screen can tell the user what to do. */
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LibrarySyncRepository.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LibrarySyncRepository.kt
+index 607735b..78688e4 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LibrarySyncRepository.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/repository/LibrarySyncRepository.kt
+@@ -81,6 +81,12 @@ interface LibrarySyncHostRepository : LibrarySyncRepository {
+ 
+     suspend fun removePhone(phoneId: String)
+ 
++    /** SimpMusic Fix: the last time a phone ended this computer's linked session; null once acknowledged. */
++    val remoteSignOut: StateFlow<com.maxrave.domain.data.model.librarysync.RemoteSignOut?>
++        get() = kotlinx.coroutines.flow.MutableStateFlow(null)
++
++    suspend fun acknowledgeRemoteSignOut() = Unit
++
+     /**
+      * Windows only: re-reads the network profile and raises [com.maxrave.domain.data.model.librarysync.LibrarySyncProblem.WINDOWS_PUBLIC_NETWORK]
+      * on a Public one. Runs PowerShell, so it is meant for when the sync screen opens, never at startup.
+@@ -105,4 +111,15 @@ interface LibrarySyncPhoneRepository : LibrarySyncRepository {
+      * when the user there declined or did not answer in time. Throws LibrarySyncException.
+      */
+     suspend fun sendLogins(services: Set<LoginSyncService>): List<LoginSyncService>
++
++    /**
++     * SimpMusic Fix (linked sessions): ends the paired computer's session. The computer removes the
++     * sign-ins this phone sent and forgets this phone. Returns true when the computer confirmed it now;
++     * false when it was away: the order is kept and sent the next time it is found (every sync round),
++     * and the pairing stays until then. Throws LibrarySyncException when not paired.
++     */
++    suspend fun signOutComputer(): Boolean = false
++
++    /** SimpMusic Fix: drops a sign-out still waiting for the computer (the user changed their mind). */
++    suspend fun cancelPendingSignOut() = Unit
+ }
+diff --git a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt
+index b49f80f..889f3b0 100644
+--- a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt
++++ b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncClient.kt
+@@ -257,6 +257,21 @@ class PairedSyncClient {
+         payload: ByteArray,
+     ): ByteArray = pairedCall(target, at, PairedSyncWire.LOGINS, payload)
+ 
++    /** SimpMusic Fix: ends the computer's linked session; returns what it wiped. */
++    suspend fun signOut(
++        target: PairedTarget,
++        at: LocatedDesktop,
++        issuedAt: Long,
++    ): SignOutAck {
++        val body =
++            PairedSyncWire.json
++                .encodeToString(SignOutOrder.serializer(), SignOutOrder(PairedSyncWire.nonce(), issuedAt))
++                .encodeToByteArray()
++        val reply = pairedCall(target, at, PairedSyncWire.SIGNOUT, body)
++        return runCatching { PairedSyncWire.json.decodeFromString(SignOutAck.serializer(), reply.decodeToString()) }
++            .getOrElse { SignOutAck(emptyList()) }
++    }
++
+     suspend fun unpair(
+         target: PairedTarget,
+         at: LocatedDesktop,
+diff --git a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt
+index 4475c89..a4d0c08 100644
+--- a/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt
++++ b/service/loginSync/src/commonMain/kotlin/org/simpmusic/loginsync/PairedSyncWire.kt
+@@ -50,6 +50,13 @@ object PairedSyncWire {
+     internal const val SYNC = "sync"
+     internal const val UNPAIR = "unpair"
+     internal const val LOGINS = "logins"
++
++    /**
++     * SimpMusic Fix: the phone ends this computer's linked session. The computer wipes the sign-ins
++     * it received from that phone, then forgets the phone's key (so the sealed order cannot be
++     * replayed: after it runs, nothing opens under that key any more).
++     */
++    internal const val SIGNOUT = "signout"
+     internal const val PROBE = "probe"
+ 
+     internal val PROBE_MAGIC = "SMSYNC1?".encodeToByteArray()
+@@ -98,6 +105,19 @@ data class PairGrant(
+     val addresses: List<String>,
+ )
+ 
++/** SimpMusic Fix: what the phone seals to end the session ([PairedSyncWire.SIGNOUT]). */
++@Serializable
++data class SignOutOrder(
++    val nonce: String,
++    val issuedAt: Long,
++)
++
++/** SimpMusic Fix: the computer's answer: which sign-ins it removed (service names). */
++@Serializable
++data class SignOutAck(
++    val wiped: List<String>,
++)
++
+ @Serializable
+ internal data class Knock(
+     val nonce: String,
+diff --git a/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt b/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt
+index 7070f05..9eb65b1 100644
+--- a/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt
++++ b/service/loginSync/src/jvmMain/kotlin/org/simpmusic/loginsync/PairedSyncServer.kt
+@@ -84,6 +84,21 @@ class PairedSyncServer(
+             phoneId: String,
+             payload: ByteArray,
+         ): ByteArray
++
++        /**
++         * SimpMusic Fix: the phone ended this computer's linked session; wipe what it sent and return
++         * the reply body. The phone is forgotten right after the reply (see [paired]).
++         */
++        suspend fun onSignOut(
++            phoneId: String,
++            order: ByteArray,
++        ): ByteArray = order
++
++        /** SimpMusic Fix: a request from [phoneId] opened with its key; [remoteHost] is where it came from. */
++        suspend fun onSeen(
++            phoneId: String,
++            remoteHost: String,
++        ) = Unit
+     }
+ 
+     private var http: EmbeddedServer<*, *>? = null
+@@ -113,6 +128,7 @@ class PairedSyncServer(
+                     post(PairedSyncWire.path(PairedSyncWire.SYNC)) { paired(call, PairedSyncWire.SYNC) }
+                     post(PairedSyncWire.path(PairedSyncWire.UNPAIR)) { paired(call, PairedSyncWire.UNPAIR) }
+                     post(PairedSyncWire.path(PairedSyncWire.LOGINS)) { paired(call, PairedSyncWire.LOGINS) }
++                    post(PairedSyncWire.path(PairedSyncWire.SIGNOUT)) { paired(call, PairedSyncWire.SIGNOUT) }
+                 }
+             }
+         withContext(Dispatchers.IO) { server.startSuspend(wait = false) }
+@@ -174,6 +190,7 @@ class PairedSyncServer(
+                 ?.let { LoginSyncCipher.open(key, PairedSyncWire.aad(PairedSyncWire.KNOCK, false, phoneId), it) }
+                 ?.let { runCatching { PairedSyncWire.json.decodeFromString(Knock.serializer(), it.decodeToString()) }.getOrNull() }
+                 ?: return call.respond(HttpStatusCode.Forbidden)
++        if (active != null) seen(call, phoneId)
+         val reply = knockReply(knock.nonce, revoked = active == null)
+         respondSealed(call, key, PairedSyncWire.KNOCK, phoneId, reply)
+         if (active == null) handler.onRevokedTold(phoneId)
+@@ -188,9 +205,14 @@ class PairedSyncServer(
+         val plain =
+             readBody(call)?.let { LoginSyncCipher.open(key, PairedSyncWire.aad(kind, false, phoneId), it) }
+                 ?: return call.respond(HttpStatusCode.Forbidden)
++        seen(call, phoneId)
+         try {
+             val reply =
+                 when (kind) {
++                    PairedSyncWire.SIGNOUT -> {
++                        handler.onSignOut(phoneId, plain)
++                    }
++
+                     PairedSyncWire.SYNC -> {
+                         val request = PairedSyncWire.gunzip(plain) ?: return call.respond(HttpStatusCode.PayloadTooLarge)
+                         PairedSyncWire.gzip(handler.onSync(phoneId, request))
+@@ -206,7 +228,7 @@ class PairedSyncServer(
+                 }
+             respondSealed(call, key, kind, phoneId, reply)
+             // After the reply: the phone must hear it was taken before its key is forgotten.
+-            if (kind == PairedSyncWire.UNPAIR) handler.onUnpair(phoneId)
++            if (kind == PairedSyncWire.UNPAIR || kind == PairedSyncWire.SIGNOUT) handler.onUnpair(phoneId)
+         } catch (e: Exception) {
+             if (e is CancellationException) throw e
+             Logger.e(TAG, "paired $kind", e)
+@@ -214,6 +236,19 @@ class PairedSyncServer(
+         }
+     }
+ 
++    // SimpMusic Fix: "last active" and "from" for the phone's linked-session list. Never fails a request.
++    private suspend fun seen(
++        call: ApplicationCall,
++        phoneId: String,
++    ) {
++        try {
++            handler.onSeen(phoneId, call.request.local.remoteAddress)
++        } catch (e: Exception) {
++            if (e is CancellationException) throw e
++            Logger.e(TAG, "onSeen", e)
++        }
++    }
++
+     // A body with no length (chunked) is refused before anything is read: it could go on forever, and
+     // nothing has been authenticated yet. The app's own client always sends one.
+     private suspend fun readBody(call: ApplicationCall): ByteArray? {
