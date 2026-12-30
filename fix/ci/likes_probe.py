@@ -77,11 +77,20 @@ def main():
     print(f"search: ATV={atv} OMV={omv}")
     if atv and omv:
         open(f"{OUT}/ids.txt", "w").write(f"{atv} {omv}\n")
+    variants = []
     for name, vid in (("atv", atv), ("omv", omv)):
-        if not vid:
-            continue
-        st, d = call("next", {"videoId": vid, "isAudioOnly": True, "enablePersistentPlaylistPanel": True,
-                              "tunerSettingValue": "AUTOMIX_SETTING_NORMAL"})
+        if vid:
+            # what the app sends (videoId only), and what YouTube Music's web player sends for a radio
+            variants.append((name, vid, {"videoId": vid}))
+            variants.append((name + "_radio", vid, {"videoId": vid, "playlistId": "RDAMVM" + vid, "isAudioOnly": True,
+                                                    "enablePersistentPlaylistPanel": True, "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+                                                    "watchEndpointMusicSupportedConfigs": {"watchEndpointMusicConfig": {
+                                                        "hasPersistentPlaylistPanel": True,
+                                                        "musicVideoType": "MUSIC_VIDEO_TYPE_ATV" if name == "atv" else "MUSIC_VIDEO_TYPE_OMV"}}}))
+    for name, vid, body in variants:
+        st, d = call("next", body)
+        rows = [list(r.keys())[0] for r in next(walk(d, "playlistPanelRenderer"), {}).get("contents", []) if isinstance(r, dict) and r]
+        print(f"  {name}: queue row kinds={sorted(set(rows))} count={len(rows)}")
         json.dump(d, open(f"{OUT}/next_{name}.json", "w"))
         if st != 200:
             print(f"  next {name} error: {json.dumps(d.get('error', d))[:300]}")
