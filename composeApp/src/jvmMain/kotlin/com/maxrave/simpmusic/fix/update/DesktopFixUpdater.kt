@@ -265,7 +265,12 @@ class DesktopFixUpdater private constructor(
                     m.number.toString(),
                     "-Exe",
                     exe.absolutePath,
-                ).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                ).apply {
+                    // Even PowerShell's own temp files stay in the app folder, never on C: (unless the app is there).
+                    val tmp = File(work, "tmp").apply { mkdirs() }
+                    environment()["TEMP"] = tmp.absolutePath
+                    environment()["TMP"] = tmp.absolutePath
+                }.redirectOutput(ProcessBuilder.Redirect.DISCARD)
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start()
                 Logger.i(UPDATE_TAG, "helper started; closing for the swap to ${m.tag}")

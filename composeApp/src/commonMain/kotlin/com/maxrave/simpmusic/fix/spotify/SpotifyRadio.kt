@@ -97,6 +97,19 @@ object SpotifyRadio : KoinComponent {
             ?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * For the "For you" hub: Spotify's radio for [videoId], mapped to YouTube Music, whatever the
+     * Recommendations setting says. Null when not signed in to Spotify or on any failure. Uses only the
+     * endpoints the radio above already uses (search, radio-apollo, inspiredby-mix, tracks).
+     */
+    suspend fun recommendationsFor(videoId: String): List<Track>? {
+        if (dataStore.spdc.first().isEmpty()) return null
+        return runCatching { build(videoId) }
+            .onFailure { Logger.e(TAG, "For you: Spotify radio failed: ${it::class.simpleName}: ${it.message}") }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     private suspend fun build(videoId: String): List<Track>? {
         val seed = songRepository.getSongById(videoId).firstOrNull()
         if (seed == null) {

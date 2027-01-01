@@ -1098,15 +1098,9 @@ private fun FullscreenLyricsDesktopChrome(
                     }
                 },
             ) {
-                Icon(
-                    imageVector =
-                        if (controllerState.volume > 0f) {
-                            SimpIcons.VolumeUp
-                        } else {
-                            SimpIcons.VolumeOff
-                        },
+                com.maxrave.simpmusic.fix.ui.AnimatedVolumeIcon(
+                    volume = controllerState.volume,
                     tint = Color.White,
-                    contentDescription = if (controllerState.volume > 0f) "Mute" else "Unmute",
                 )
             }
             CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {

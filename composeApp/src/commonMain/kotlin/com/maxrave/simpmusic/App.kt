@@ -798,7 +798,18 @@ fun App(
                         }
                     }
                     Row(
-                        Modifier.fillMaxSize(),
+                        Modifier
+                            .fillMaxSize()
+                            .then(
+                                // SimpMusic Fix: on Desktop the capsule player floats over the whole window
+                                // (DesktopPillHost below, outside this Row), so the whole Row is what its
+                                // glass records, Now Playing panel included.
+                                if (isLiquidGlassEnabled == TRUE && isDesktopShell && isTablet && !isInFullscreen) {
+                                    Modifier.layerBackdrop(backdrop)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                     ) {
                         // Everything left of Now Playing. On Desktop the capsule player sits on the centre of
                         // this whole area, sidebar included, so it lives here rather than in the content panel,
@@ -813,9 +824,9 @@ fun App(
                                 Modifier
                                     .fillMaxSize()
                                     .then(
-                                        // The Desktop capsule player's glass refracts this. Off, the capsule
-                                        // draws flat and nothing reads the recording, so skip it.
-                                        if (isLiquidGlassEnabled == TRUE && isDesktopShell && isTablet && !isInFullscreen) {
+                                        // SimpMusic Fix: Desktop records on the outer Row now (the capsule moved
+                                        // to a window-wide layer); never here too, or the layer would nest.
+                                        if (false) {
                                             Modifier.layerBackdrop(backdrop)
                                         } else {
                                             Modifier
@@ -907,9 +918,6 @@ fun App(
                                     }
                                 }
                             }
-                            if (isDesktopShell) {
-                                tabletMiniPlayer(Modifier.padding(innerPadding).align(Alignment.BottomCenter))
-                            }
                         }
                         if (isTablet && isTabletLandscape && !isInFullscreen) {
                             AnimatedVisibility(
@@ -989,6 +997,13 @@ fun App(
                                     }
                                 }
                             }
+                        }
+                    }
+                    if (isDesktopShell) {
+                        // SimpMusic Fix: the capsule player over the whole window, centred by default and
+                        // draggable (right-click: Centre / Left / Right / Reset position).
+                        com.maxrave.simpmusic.fix.pill.DesktopPillHost(Modifier.fillMaxSize().padding(innerPadding)) { m ->
+                            tabletMiniPlayer(m)
                         }
                     }
                 }
@@ -1214,6 +1229,9 @@ fun App(
 
                 // SimpMusic Fix: "continue where you left off" card and the Devices dialog (remote control).
                 com.maxrave.simpmusic.fix.continuity.FixContinuityHost()
+
+                // SimpMusic Fix: "disk full" banner (the save is kept in memory and retried; never a crash).
+                com.maxrave.simpmusic.fix.FixDiskBanner()
 
                 // SimpMusic Fix: "Pick the song to save" asked for from the island (its "More options…").
                 com.maxrave.simpmusic.fix.recognize.RecognizedPickerHost(

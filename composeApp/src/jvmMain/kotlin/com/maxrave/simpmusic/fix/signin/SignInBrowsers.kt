@@ -28,7 +28,7 @@ object SignInBrowsers {
     private val isWindows = System.getProperty("os.name").orEmpty().lowercase().contains("win")
     private val isMac = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
 
-    val prefsFile: File get() = File(System.getProperty("user.home"), ".simpmusic/fix-desktop.properties")
+    val prefsFile: File get() = File(com.maxrave.data.io.getHomeFolderPath(emptyList()), ".simpmusic/fix-desktop.properties")
 
     @Synchronized
     fun prefs(): Properties =

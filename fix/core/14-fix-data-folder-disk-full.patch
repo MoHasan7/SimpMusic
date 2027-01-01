@@ -1,0 +1,268 @@
+diff --git a/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DataStoreManagerImpl.jvm.kt b/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DataStoreManagerImpl.jvm.kt
+index a3245d1..38ed885 100644
+--- a/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DataStoreManagerImpl.jvm.kt
++++ b/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DataStoreManagerImpl.jvm.kt
+@@ -39,7 +39,8 @@ import java.io.File
+ actual fun createDataStoreInstance(): DataStore<Preferences> =
+     // SimpMusic Fix: set up secrets at rest (FixSecrets) before anything reads accounts.
+     com.maxrave.data.fix.installDesktopSecrets().let {
+-    PreferenceDataStoreFactory.create(
++    // SimpMusic Fix: a full disk never crashes a save (DiskFullSafeDataStore).
++    DiskFullSafeDataStore("settings", PreferenceDataStoreFactory.create(
+         storage =
+             ReadsWaitForWritesStorage(
+                 // SimpMusic Fix: DPAPI-encrypted on Windows (DpapiSerializer).
+@@ -50,12 +51,12 @@ actual fun createDataStoreInstance(): DataStore<Preferences> =
+         // SimpMusic Fix: a file DPAPI cannot open here (copied from another account) starts over empty
+         // instead of failing every read.
+         corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+-    )
++    ))
+     }
+ 
+ // Same storage as the settings file, for the same Windows reason (see ReadsWaitForWritesStorage).
+ actual fun createLocalDataStore(name: String): DataStore<Preferences> =
+-    PreferenceDataStoreFactory.create(
++    DiskFullSafeDataStore(name, PreferenceDataStoreFactory.create(
+         storage =
+             ReadsWaitForWritesStorage(
+                 FileStorage(PreferencesFileSerializer) {
+@@ -64,7 +65,7 @@ actual fun createLocalDataStore(name: String): DataStore<Preferences> =
+             ),
+         // A file that cannot be read starts over empty instead of failing every write to it.
+         corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+-    )
++    ))
+ 
+ /**
+  * Makes a disk read of the settings file wait while a save is replacing it. Without this, Windows
+diff --git a/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DiskFullSafeDataStore.kt b/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DiskFullSafeDataStore.kt
+new file mode 100644
+index 0000000..d47fc41
+--- /dev/null
++++ b/data/src/jvmMain/kotlin/com/maxrave/data/dataStore/DiskFullSafeDataStore.kt
+@@ -0,0 +1,93 @@
++/*
++ * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
++ */
++
++package com.maxrave.data.dataStore
++
++import androidx.datastore.core.DataStore
++import com.maxrave.domain.utils.FixDiskHook
++import com.maxrave.logger.Logger
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.SupervisorJob
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.flow.first
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import java.io.IOException
++
++/**
++ * SimpMusic Fix: a save that fails because the disk is full ("There is not enough space on the disk")
++ * no longer throws into the app (desktop-v8 crashed there). The new value is kept in memory and shown
++ * by [data] as if saved, the app is told (FixDiskHook → banner with the folder), and the save is retried
++ * every minute until it lands. DataStore itself never wrote the half file over the good one: it writes
++ * a temp file and only renames it after a complete write, so the file on disk stays the last good one.
++ * Any other error is thrown as before.
++ */
++class DiskFullSafeDataStore<T>(
++    private val name: String,
++    private val delegate: DataStore<T>,
++) : DataStore<T> {
++    private class Held<T>(
++        val value: T,
++    )
++
++    private val pending = MutableStateFlow<Held<T>?>(null)
++    private val lock = Mutex()
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private var retryJob: Job? = null
++
++    override val data: Flow<T> = combine(delegate.data, pending) { onDisk, held -> held?.value ?: onDisk }
++
++    override suspend fun updateData(transform: suspend (t: T) -> T): T =
++        lock.withLock {
++            val held = pending.value
++            try {
++                val result = if (held == null) delegate.updateData(transform) else delegate.updateData { transform(held.value) }
++                if (held != null) {
++                    pending.value = null
++                    FixDiskHook.recovered(name)
++                }
++                result
++            } catch (e: IOException) {
++                if (!FixDiskHook.isDiskFull(e)) throw e
++                val base = held?.value ?: delegate.data.first()
++                val next = transform(base)
++                pending.value = Held(next)
++                Logger.e("Fix/Disk", "$name: disk full, kept in memory and retrying: ${e.message}")
++                FixDiskHook.diskFull(name, e)
++                scheduleRetry()
++                next
++            }
++        }
++
++    private fun scheduleRetry() {
++        if (retryJob?.isActive == true) return
++        retryJob =
++            scope.launch {
++                while (isActive) {
++                    delay(60_000)
++                    val done =
++                        lock.withLock {
++                            val held = pending.value ?: return@withLock true
++                            try {
++                                delegate.updateData { held.value }
++                                pending.value = null
++                                FixDiskHook.recovered(name)
++                                Logger.i("Fix/Disk", "$name: saved after the disk had room again")
++                                true
++                            } catch (e: IOException) {
++                                false
++                            }
++                        }
++                    if (done) break
++                }
++            }
++    }
++}
+diff --git a/data/src/jvmMain/kotlin/com/maxrave/data/io/HomeFolder.kt b/data/src/jvmMain/kotlin/com/maxrave/data/io/HomeFolder.kt
+index 7efb2ed..ee42da9 100644
+--- a/data/src/jvmMain/kotlin/com/maxrave/data/io/HomeFolder.kt
++++ b/data/src/jvmMain/kotlin/com/maxrave/data/io/HomeFolder.kt
+@@ -23,7 +23,10 @@ import java.io.File
+ 
+ fun getHomeFolderPath(
+     additionalPath: List<String>
+-): String = System.getProperty("user.home").let {
++): String =
++    // SimpMusic Fix: the app's data folder (Settings › Storage › Data folder; next to the app when it is not
++    // on the system drive) when set at start by FixDataFolder, else the user's home as before.
++    (System.getProperty("simpmusic.data.home")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")).let {
+     if (additionalPath.isEmpty()) {
+         it
+     } else {
+diff --git a/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/SyncPlatform.jvm.kt b/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/SyncPlatform.jvm.kt
+index 34deec3..f2772a6 100644
+--- a/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/SyncPlatform.jvm.kt
++++ b/data/src/jvmMain/kotlin/com/maxrave/data/librarysync/SyncPlatform.jvm.kt
+@@ -35,7 +35,7 @@ import java.io.File
+ 
+ // Same storage as the settings file, for the same Windows reason (see ReadsWaitForWritesStorage).
+ actual fun createLibrarySyncDataStore(): DataStore<Preferences> =
+-    PreferenceDataStoreFactory.create(
++    com.maxrave.data.dataStore.DiskFullSafeDataStore("library_sync", PreferenceDataStoreFactory.create(
+         storage =
+             ReadsWaitForWritesStorage(
+                 // SimpMusic Fix: pairing keys DPAPI-encrypted on Windows.
+@@ -45,7 +45,7 @@ actual fun createLibrarySyncDataStore(): DataStore<Preferences> =
+             ),
+         // A file that cannot be read starts over unpaired instead of failing every synced write.
+         corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+-    )
++    ))
+ 
+ actual fun syncBackupDirectory(): String = getHomeFolderPath(listOf(".simpmusic", "sync-backups"))
+ 
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixDiskHook.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixDiskHook.kt
+new file mode 100644
+index 0000000..46e5427
+--- /dev/null
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/utils/FixDiskHook.kt
+@@ -0,0 +1,51 @@
++/*
++ * SimpMusic Fix - a personal build of SimpMusic (GPL-3.0).
++ */
++
++package com.maxrave.domain.utils
++
++/**
++ * SimpMusic Fix: "the disk is full" from the data layer to the app, which shows a banner with the data
++ * folder instead of crashing (desktop). Set by the app at start.
++ */
++object FixDiskHook {
++    @kotlin.concurrent.Volatile
++    var onDiskFull: ((where: String, error: Throwable) -> Unit)? = null
++
++    @kotlin.concurrent.Volatile
++    var onRecovered: ((where: String) -> Unit)? = null
++
++    fun diskFull(
++        where: String,
++        error: Throwable,
++    ) {
++        runCatching { onDiskFull?.invoke(where, error) }
++    }
++
++    fun recovered(where: String) {
++        runCatching { onRecovered?.invoke(where) }
++    }
++
++    private val MARKERS =
++        listOf(
++            "not enough space", // Windows: ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL
++            "no space left", // POSIX ENOSPC
++            "disk is full", // SQLite SQLITE_FULL "database or disk is full"
++            "sqlite_full",
++            "disk full",
++            "quota exceeded",
++        )
++
++    /** Whether [t] or one of its causes says the disk (or quota) is full. */
++    fun isDiskFull(t: Throwable?): Boolean {
++        var e = t
++        var depth = 0
++        while (e != null && depth < 8) {
++            val m = e.message?.lowercase().orEmpty()
++            if (MARKERS.any { it in m }) return true
++            e = e.cause
++            depth++
++        }
++        return false
++    }
++}
+diff --git a/media/media-jvm/src/main/java/com/simpmusic/media_jvm/audio/ReverbIrFiles.kt b/media/media-jvm/src/main/java/com/simpmusic/media_jvm/audio/ReverbIrFiles.kt
+index 1f20d15..d6a3c55 100644
+--- a/media/media-jvm/src/main/java/com/simpmusic/media_jvm/audio/ReverbIrFiles.kt
++++ b/media/media-jvm/src/main/java/com/simpmusic/media_jvm/audio/ReverbIrFiles.kt
+@@ -155,7 +155,7 @@ private fun moveIntoPlace(
+ }
+ 
+ private fun reverbFolderPath(): String =
+-    System.getProperty("user.home") + File.separator + ".simpmusic" + File.separator + "reverb"
++    (System.getProperty("simpmusic.data.home")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")) + File.separator + ".simpmusic" + File.separator + "reverb"
+ 
+ /**
+  * The exact length [floatWav] produces for [preset], and so the only length a healthy cache file
+diff --git a/media/media-jvm/src/main/java/com/simpmusic/media_jvm/download/DownloadUtils.kt b/media/media-jvm/src/main/java/com/simpmusic/media_jvm/download/DownloadUtils.kt
+index 0834b98..488651f 100644
+--- a/media/media-jvm/src/main/java/com/simpmusic/media_jvm/download/DownloadUtils.kt
++++ b/media/media-jvm/src/main/java/com/simpmusic/media_jvm/download/DownloadUtils.kt
+@@ -378,4 +378,4 @@ internal class DownloadUtils(
+     }
+ }
+ 
+-fun getDownloadPath(): String = System.getProperty("user.home") + File.separator + ".simpmusic" + File.separator + "downloads"
++fun getDownloadPath(): String = (System.getProperty("simpmusic.data.home")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")) + File.separator + ".simpmusic" + File.separator + "downloads"
+diff --git a/media/media-jvm/src/main/java/com/simpmusic/media_jvm/mpv/MpvWaveformReader.kt b/media/media-jvm/src/main/java/com/simpmusic/media_jvm/mpv/MpvWaveformReader.kt
+index 967be6b..ef8f2e6 100644
+--- a/media/media-jvm/src/main/java/com/simpmusic/media_jvm/mpv/MpvWaveformReader.kt
++++ b/media/media-jvm/src/main/java/com/simpmusic/media_jvm/mpv/MpvWaveformReader.kt
+@@ -76,7 +76,7 @@ internal object MpvWaveformReader {
+     private val UNSAFE_FILE_CHARS = Regex("[^A-Za-z0-9_-]")
+ 
+     private val dir: File by lazy {
+-        File(System.getProperty("user.home"), ".simpmusic" + File.separator + "waveforms").apply { mkdirs() }
++        File((System.getProperty("simpmusic.data.home")?.takeIf { it.isNotBlank() } ?: System.getProperty("user.home")), ".simpmusic" + File.separator + "waveforms").apply { mkdirs() }
+     }
+ 
+     /**

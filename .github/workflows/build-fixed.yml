@@ -165,6 +165,15 @@ jobs:
             fix/ci/LyricsMatchCheck.kt -include-runtime -d lyrics-match-check.jar
           java -jar lyrics-match-check.jar lp-que-es.json
 
+      - name: Check the For you logic and the Desktop player bar placement (shared code)
+        run: |
+          kc/kotlinc/bin/kotlinc composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/foryou/ForYouLogic.kt \
+            fix/ci/ForYouLogicCheck.kt -include-runtime -d foryou-check.jar
+          java -jar foryou-check.jar
+          kc/kotlinc/bin/kotlinc composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/pill/PillPlacement.kt \
+            fix/ci/PillPlacementCheck.kt -include-runtime -d pill-check.jar
+          java -jar pill-check.jar
+
       - name: Check the likes sync (parser on saved + live signed-out responses, decisions) and continuity messages
         run: |
           python3 fix/ci/likes_probe.py likes-live || true

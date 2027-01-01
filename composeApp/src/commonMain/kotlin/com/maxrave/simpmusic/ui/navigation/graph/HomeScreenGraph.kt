@@ -74,6 +74,13 @@ fun NavGraphBuilder.homeScreenGraph(
             navController = navController,
         )
     }
+    // SimpMusic Fix: the "For you" recommendations hub.
+    screen<com.maxrave.simpmusic.ui.navigation.destination.home.ForYouDestination> {
+        com.maxrave.simpmusic.fix.foryou.ForYouScreen(
+            paddingValues = innerPadding,
+            navController = navController,
+        )
+    }
     // SimpMusic Fix: the user's songs filtered by a genre hashtag.
     screen<com.maxrave.simpmusic.ui.navigation.destination.home.GenreSongsDestination> { entry ->
         com.maxrave.simpmusic.fix.genre.GenreSongsScreen(

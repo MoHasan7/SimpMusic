@@ -196,7 +196,7 @@ object PrivateWindowSignIn : DesktopSignIn {
             cancelled = false
             val (name, exe) = browser() ?: throw IllegalStateException("No Chromium-based browser found (Edge, Chrome, Brave, Vivaldi, Opera, Chromium); pick one with Browse…")
             if (!exe.isFile) throw IllegalStateException("$name is no longer at the saved place; pick it again")
-            val base = File(System.getProperty("user.home"), ".simpmusic/signin-tmp")
+            val base = File(com.maxrave.data.io.getHomeFolderPath(emptyList()), ".simpmusic/signin-tmp")
             // A profile left by a crash still holds a signed-in Google session: remove it first.
             base.listFiles()?.forEach { deleteTree(it) }
             val dir = File(base, UUID.randomUUID().toString()).apply { mkdirs() }

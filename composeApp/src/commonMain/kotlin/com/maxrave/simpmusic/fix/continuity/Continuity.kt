@@ -45,6 +45,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -147,8 +148,37 @@ object Continuity : KoinComponent {
                 _peers.value = listOf(PeerView("saved", saved.deviceName, saved, at, connected = false, lastContactAt = at))
             }
         }
+        // A fresh sign-in (e.g. the computer's first Google sign-in after the app was opened signed out):
+        // read the account history once then too, not only at app open. Reads only; nothing is written.
+        scope.launch {
+            var first = true
+            dataStore.loggedIn
+                .kotlinFlowMapCombine(dataStore.cookie)
+                .collect { (logged, cookieHash) ->
+                    if (first) {
+                        first = false
+                        lastSignIn = if (logged) cookieHash else null
+                        return@collect
+                    }
+                    if (logged && cookieHash != lastSignIn) {
+                        lastSignIn = cookieHash
+                        event("signed in: checking the account history once")
+                        checkAccountHistory(afterSignIn = true)
+                    } else if (!logged) {
+                        lastSignIn = null
+                    }
+                }
+        }
         Logger.i(TAG, "installed (${if (isComputer) "computer" else "phone"})")
     }
+
+    @kotlin.concurrent.Volatile
+    private var lastSignIn: Int? = null
+
+    private fun kotlinx.coroutines.flow.Flow<String>.kotlinFlowMapCombine(cookie: kotlinx.coroutines.flow.Flow<String>) =
+        kotlinx.coroutines.flow
+            .combine(this, cookie) { l, c -> (l == com.maxrave.domain.manager.DataStoreManager.TRUE && c.isNotEmpty()) to c.hashCode() }
+            .distinctUntilChanged()
 
     // =================================================================== local player
 
@@ -423,14 +453,22 @@ object Continuity : KoinComponent {
      * App opened with nothing playing and no fresh state from the other device over the LAN: the
      * account's newest YouTube Music history entry, when it is not what this device played last.
      */
-    fun checkAccountHistory() {
+    fun checkAccountHistory(afterSignIn: Boolean = false) {
         scope.launch {
             if (!enabled() || dataStore.getString(CONTINUITY_HISTORY_KEY).first() == "FALSE") return@launch
-            delay(4_000) // let the LAN link answer first
+            // let the LAN link answer first; after a sign-in, also let the new cookie reach the client
+            delay(if (afterSignIn) 6_000 else 4_000)
             val peer = _peers.value.firstOrNull()
             if (peer != null && peer.live(now())) return@launch
             if (withContext(Dispatchers.Main) { handler.controlState.value.isPlaying }) return@launch
-            val top = songRepository.fixAccountHistory(1)?.firstOrNull() ?: return@launch
+            var history = songRepository.fixAccountHistory(1)
+            if (history == null && afterSignIn) {
+                // The first read right after signing in can still go out signed out: one more try.
+                delay(10_000)
+                history = songRepository.fixAccountHistory(1)
+            }
+            event("account history read (${if (afterSignIn) "after sign-in" else "app open"}): ${if (history == null) "signed out or failed" else "${history.size} song"}")
+            val top = history?.firstOrNull() ?: return@launch
             val local = withContext(Dispatchers.Main) { handler.nowPlaying.value?.mediaId?.removePrefix("Video") }
             // The restored queue (paused at start) is this device's own last song.
             if (top.videoId == local) return@launch

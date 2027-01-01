@@ -45,6 +45,12 @@ object CrashDialog {
 
     fun install() {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            // SimpMusic Fix: a full disk is not a crash. The failed write is reported (banner with the data
+            // folder) and the app keeps running; settings saves are kept in memory and retried (core patch 14).
+            if (com.maxrave.domain.utils.FixDiskHook.isDiskFull(throwable)) {
+                runCatching { com.maxrave.simpmusic.fix.FixDiskState.report("thread ${thread.name}", throwable) }
+                return@setDefaultUncaughtExceptionHandler
+            }
             try {
                 // Report to Sentry if available
                 if (BuildKonfig.sentryDsn.isNotEmpty()) {

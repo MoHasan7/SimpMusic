@@ -64,6 +64,8 @@ private fun forceLinuxWmClass(appName: String = "SimpMusic") {
 }
 
 fun main(args: Array<String>) {
+    // SimpMusic Fix: the data folder (off the system drive when possible) before anything opens a file.
+    com.maxrave.simpmusic.fix.storage.FixDataFolder.setup()
     forceLinuxWmClass()
     runDesktopApp(args)
 }

@@ -19,4 +19,6 @@
 
 package com.maxrave.simpmusic.expect
 
-actual fun getDownloadFolderPath(): String = System.getProperty("user.home") + "/Downloads"
+// SimpMusic Fix: inside the data folder when it was moved off the system drive (FixDataFolder).
+actual fun getDownloadFolderPath(): String =
+    System.getProperty("simpmusic.data.home")?.takeIf { it.isNotBlank() }?.let { "$it/Downloads" } ?: (System.getProperty("user.home") + "/Downloads")

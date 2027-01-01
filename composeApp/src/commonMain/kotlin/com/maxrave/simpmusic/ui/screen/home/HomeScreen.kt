@@ -1166,6 +1166,15 @@ fun HomeScreen(
                                         backdrop = chipBackdrop,
                                     )
                                 }
+                                // SimpMusic Fix: the "For you" hub.
+                                Chip(
+                                    isAnimated = false,
+                                    isSelected = false,
+                                    text = com.maxrave.simpmusic.fix.recognize.FixText.t("For you", "پیشنهادها"),
+                                    backdrop = chipBackdrop,
+                                ) {
+                                    navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.ForYouDestination)
+                                }
                             }
                             if (!createPinned) {
                                 Box(Modifier.padding(start = 8.dp)) { createActions() }

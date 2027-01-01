@@ -1073,15 +1073,10 @@ fun MiniPlayer(
                                 }
                             },
                         ) {
-                            Icon(
-                                imageVector =
-                                    if (controllerState.volume > 0f) {
-                                        SimpIcons.VolumeUp
-                                    } else {
-                                        SimpIcons.VolumeOff
-                                    },
+                            // SimpMusic Fix: the waves follow the volume (3 → 2 → 1 → muted), eased.
+                            com.maxrave.simpmusic.fix.ui.AnimatedVolumeIcon(
+                                volume = controllerState.volume,
                                 tint = textColor,
-                                contentDescription = if (controllerState.volume > 0f) "Mute" else "Unmute",
                             )
                         }
                         // Releasing the mouse above the popup — which is what happens when you drag
@@ -1201,15 +1196,9 @@ fun MiniPlayer(
                                             }
                                         }
                                     }
-                                    Icon(
-                                        imageVector =
-                                            if (controllerState.volume > 0f) {
-                                                SimpIcons.VolumeUp
-                                            } else {
-                                                SimpIcons.VolumeOff
-                                            },
+                                    com.maxrave.simpmusic.fix.ui.AnimatedVolumeIcon(
+                                        volume = controllerState.volume,
                                         tint = textColor.copy(alpha = 0.7f),
-                                        contentDescription = null,
                                         modifier = Modifier.size(15.dp),
                                     )
                                 }

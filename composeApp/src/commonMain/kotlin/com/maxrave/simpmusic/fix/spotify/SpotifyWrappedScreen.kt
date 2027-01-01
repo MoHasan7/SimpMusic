@@ -307,9 +307,8 @@ private fun WrappedStories(
                     modifier = Modifier.weight(1f),
                 )
                 if (stories.any { it.audio != null }) {
-                    Icon(
-                        if (muted) SimpIcons.VolumeOff else SimpIcons.VolumeUp,
-                        contentDescription = if (muted) "Unmute" else "Mute",
+                    com.maxrave.simpmusic.fix.ui.AnimatedVolumeIcon(
+                        volume = if (muted) 0f else 1f,
                         tint = Color.White,
                         modifier =
                             Modifier

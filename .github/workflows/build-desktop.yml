@@ -89,8 +89,10 @@ jobs:
           # MSI replaces the older one, and a version that grows with every run (MSI needs a.b.c numbers).
           sed -i "s|^                iconFile.set(rootDir.resolve(\"composeApp/icon/circle_app_icon.ico\"))$|&\n                packageVersion = \"2.9.${FIX_NUMBER}\"\n                menuGroup = \"SimpMusic Fix\"\n                perUserInstall = true\n                shortcut = true\n                dirChooser = true\n                upgradeUuid = \"6f1c2a8e-5b7d-4d2e-9a43-3c1f0e9b7d21\"|" "$F"
           # Same heap ceiling the upstream desktop release uses (conveyor.conf).
-          sed -i 's|^        jvmArgs += "--add-opens=java.base/java.nio=ALL-UNNAMED"$|&\n        jvmArgs += "-Xmx512m"\n        jvmArgs += "-Dfile.encoding=UTF-8"|' "$F"
+          sed -i 's|^        jvmArgs += "--add-opens=java.base/java.nio=ALL-UNNAMED"$|&\n        jvmArgs += "-Xmx512m"\n        jvmArgs += "-Dfile.encoding=UTF-8"\n        jvmArgs += "-Djava.io.tmpdir=\\$APPDIR/../.tmp"|' "$F"
           grep -n -E 'packageName|packageVersion|menuGroup|perUserInstall|upgradeUuid|jvmArgs \+=' "$F"
+          # SimpMusic Fix: temp files next to the app (<app folder>\.tmp), never in %TEMP% on C:.
+          grep -F 'jvmArgs += "-Djava.io.tmpdir=\$APPDIR/../.tmp"' "$F"
 
       - name: Write the desktop build number (the in-app updater compares it with desktop-v* releases)
         run: |
@@ -165,6 +167,26 @@ jobs:
           $j = Get-Content -Raw composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/FixDeltaApplier.kt
           if ($a -ne $j) { Write-Error "jvmMain FixDeltaApplier.kt differs from androidMain"; exit 1 }
 
+      - name: Check the lyrics matcher (fix-35 rule on desktop too), player bar placement, For you logic, data-folder move
+        shell: pwsh
+        run: |
+          foreach ($pair in @(
+              @('lyrics-match-check.jar', 'composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/lyrics/LyricsMatch.kt', 'fix/ci/LyricsMatchCheck.kt'),
+              @('pill-check.jar', 'composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/pill/PillPlacement.kt', 'fix/ci/PillPlacementCheck.kt'),
+              @('foryou-check.jar', 'composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/foryou/ForYouLogic.kt', 'fix/ci/ForYouLogicCheck.kt'),
+              @('datafolder-check.jar', 'composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/storage/FixDataFolder.kt', 'fix/ci/DataFolderCheck.kt'))) {
+            & kc/kotlinc/bin/kotlinc.bat $pair[1] $pair[2] -include-runtime -d $pair[0]
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          java -jar lyrics-match-check.jar none
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          java -jar pill-check.jar
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          java -jar foryou-check.jar
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          java -jar datafolder-check.jar "$env:RUNNER_TEMP\dfcheck"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
       - name: Build the Windows app (portable folder + MSI)
         run: ./gradlew :desktopApp:createDistributable :desktopApp:packageMsi --no-configuration-cache --stacktrace
 
@@ -176,6 +198,10 @@ jobs:
           test -f "$APP/SimpMusic Fix.exe"
           # The bundled libmpv must be inside the app's resources, or nothing plays.
           find "$APP" -iname 'libmpv*.dll' | grep . 
+          # The launcher must keep temp files in the app folder (FixDataFolder, docs/desktop-data-folder.md).
+          grep -F 'java.io.tmpdir=$APPDIR/../.tmp' "$APP/app/SimpMusic Fix.cfg"
+          # The updater and data-folder code must never use the system temp folder.
+          ! grep -n -E 'createTempFile|createTempDirectory|SYSTEM_TEMPORARY_DIRECTORY|getenv\("TEMP"\)' composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/update/*.kt composeApp/src/jvmMain/kotlin/com/maxrave/simpmusic/fix/storage/*.kt
           MSI=$(ls desktopApp/build/compose/binaries/main/msi/*.msi | head -1)
           cp "$MSI" "dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64.msi"
           (cd "desktopApp/build/compose/binaries/main/app" && 7z a -tzip -mx=7 "$GITHUB_WORKSPACE/dist/SimpMusic-Fix-Desktop-${FIX_NUMBER}-windows-x64-portable.zip" "SimpMusic Fix" > /dev/null)

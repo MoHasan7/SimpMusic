@@ -252,6 +252,51 @@ fun runDesktopApp(args: Array<String> = emptyArray()) {
     }
     // Past the guard on purpose: a second instance must not open the same log files.
     Logger.enableFileLogging(getHomeFolderPath(listOf(".simpmusic", "logs")))
+    // SimpMusic Fix: where the data lives (and what the first start moved), and the disk-full banner.
+    com.maxrave.simpmusic.fix.storage.FixDataFolder.notes.forEach { Logger.i("Fix/Storage", it) }
+    com.maxrave.simpmusic.fix.FixDiskState.folder = File(com.maxrave.simpmusic.fix.storage.FixDataFolder.home, ".simpmusic").absolutePath
+    com.maxrave.simpmusic.fix.FixDiskState.install()
+    com.maxrave.simpmusic.fix.storage.FixDesktopHooks.apply {
+        val df = com.maxrave.simpmusic.fix.storage.FixDataFolder
+        dataFolderInfo = {
+            val dir = File(df.home, ".simpmusic")
+            val free = runCatching { dir.usableSpace / (1024 * 1024) }.getOrDefault(-1L)
+            val pending = df.chosenText()?.let { c -> if (c == df.DEFAULT) df.realHome().absolutePath else c }
+                ?.takeIf { !File(it).absolutePath.equals(df.home.absolutePath, ignoreCase = true) }
+            buildString {
+                append(dir.absolutePath)
+                if (free >= 0) append(" · ${free} MB free")
+                pending?.let { append(" · next start: ${File(it, ".simpmusic").absolutePath}") }
+                df.problem?.let { append(" · ").append(it) }
+            }
+        }
+        chooseDataFolder = {
+            val chooser = javax.swing.JFileChooser(df.appRoot ?: df.home).apply {
+                fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+                dialogTitle = "SimpMusic Fix data folder"
+            }
+            if (chooser.showOpenDialog(null) == javax.swing.JFileChooser.APPROVE_OPTION) {
+                df.choose(chooser.selectedFile) ?: "Saved. Restart SimpMusic Fix to move the data there."
+            } else {
+                null
+            }
+        }
+        defaultDataFolder = { df.choose(null) ?: "Back to the default. Restart SimpMusic Fix to move the data." }
+        restart = {
+            df.restart()
+            mediaPlayerHandlerForRestart()?.release()
+            kotlin.system.exitProcess(0)
+        }
+        resetIsland = {
+            CoroutineScope(Dispatchers.IO).launch {
+                val ds = getKoin().get<DataStoreManager>()
+                ds.putString(com.maxrave.simpmusic.fix.island.DESKTOP_ISLAND_SCREEN_KEY, "")
+                ds.putString(com.maxrave.simpmusic.fix.island.DESKTOP_ISLAND_X_KEY, "5000")
+                ds.putString(com.maxrave.simpmusic.fix.island.DESKTOP_ISLAND_Y_KEY, "80")
+                com.maxrave.simpmusic.fix.island.DesktopIsland.resetRequests.value++
+            }
+        }
+    }
 
     // First instance only: deliver our own deep link (non-macOS passes URI via args).
     if (!isMacOS) {
@@ -622,6 +667,15 @@ fun runDesktopApp(args: Array<String> = emptyArray()) {
             }
         }
 
+        // SimpMusic Fix: the desktop Dynamic Island (always-on-top pill at the top of the screen).
+        com.maxrave.simpmusic.fix.island.DesktopIslandHost(
+            sharedViewModel = sharedViewModel,
+            onOpenApp = {
+                com.maxrave.simpmusic.fix.island.DesktopIsland.hiddenForSong.value = null
+                DesktopRestoreSignal.request()
+            },
+        )
+
         // Mini Player Window (separate window)
         if (MiniPlayerManager.isOpen) {
             MiniPlayerWindow(
@@ -640,6 +694,9 @@ fun runDesktopApp(args: Array<String> = emptyArray()) {
  * The guard calls [request] when a second instance launches; the window collects
  * [requests] to bring itself back to the foreground and pick up any deep link.
  */
+/** SimpMusic Fix: the player, released before a restart (null before Koin starts). */
+private fun mediaPlayerHandlerForRestart(): MediaPlayerHandler? = runCatching { getKoin().get<MediaPlayerHandler>() }.getOrNull()
+
 private object DesktopRestoreSignal {
     private val _requests = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val requests: SharedFlow<Unit> = _requests.asSharedFlow()

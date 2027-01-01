@@ -749,9 +749,9 @@ internal fun AppleMusicVolumeRow(
     modifier: Modifier = Modifier,
 ) = LeftToRight {
     Row(modifier = modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Icon(
-            imageVector = SimpIcons.VolumeDown,
-            contentDescription = "",
+        // SimpMusic Fix: the speaker's waves follow the device volume (3 → 2 → 1 → muted), eased.
+        com.maxrave.simpmusic.fix.ui.AnimatedVolumeIcon(
+            volume = controller.volumeFraction,
             tint = AppleMusicTextSecondary,
             modifier = Modifier.size(18.dp),
         )

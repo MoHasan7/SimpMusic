@@ -133,6 +133,19 @@ fun FixSettingsGroup(navController: NavController) {
         com.maxrave.simpmusic.fix.recognize.FixTranscribeSetting()
         // Likes synced with YouTube / YouTube Music, and continuity with the paired device.
         com.maxrave.simpmusic.fix.likes.FixLikesAndDevicesSettings(dataStore)
+        // "For you" hub: local stats + YouTube Music + Spotify + public charts.
+        SettingItem(
+            title = fxt.t("For you", "پیشنهادها"),
+            subtitle =
+                fxt.t(
+                    "Suggestions from your listening on this device (time per genre and artist, moods shared by recent songs), YouTube Music, Spotify (when signed in) and Apple Music's public chart, each with its reason. Also on Home as a chip",
+                    "پیشنهاد از شنیده‌های همین دستگاه (زمان هر ژانر و خواننده، حال‌وهوای مشترک آهنگ‌های اخیر)، یوتیوب موزیک، اسپاتیفای (اگر وارد شده باشی) و جدول عمومی اپل موزیک، هرکدام با دلیلش. در خانه هم به‌صورت دکمه هست",
+                ),
+            onClick = { navController.navigate(com.maxrave.simpmusic.ui.navigation.destination.home.ForYouDestination) },
+        )
+        if (com.maxrave.simpmusic.getPlatform() == com.maxrave.simpmusic.Platform.Desktop) {
+            com.maxrave.simpmusic.fix.storage.FixDesktopSettings(dataStore, scope)
+        }
         if (IslandSupport.available) {
             SettingItem(
                 title = "Dynamic Island",
