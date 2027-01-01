@@ -69,7 +69,7 @@ jobs:
           shopt -s nullglob
           for p in ../fix/core/*.patch; do
             echo "Applying $p"
-            git apply --whitespace=nowarn "$p"
+            git apply --whitespace=nowarn --ignore-whitespace "$p"
           done
           git status --short
 

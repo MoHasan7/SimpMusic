@@ -1,5 +1,5 @@
 diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
-index 8f96c36..bcd2ea3 100644
+index 8f96c36..dc7a195 100644
 --- a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
 +++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
 @@ -543,7 +543,19 @@ internal class LyricsCanvasRepositoryImpl(
@@ -112,14 +112,10 @@ index 8f96c36..bcd2ea3 100644
                          )
                      if (appLyrics == null) {
                          Logger.w(simpMusicLyricsTag, "Failed to convert lyrics for videoId: $videoId")
-@@ -1370,4 +1428,14 @@ private fun AMAlbumResource.hasAnimatedArtwork(): Boolean =
-  */
- private fun AMEditorialVideo.preferredRendition(): AMMotionVideo? =
-     listOfNotNull(motionDetailTall, motionTallVideo3x4, motionDetailSquare, motionSquareVideo1x1)
--        .firstOrNull { it.video != null }
-\ No newline at end of file
-+        .firstOrNull { it.video != null }
-+
+@@ -1363,6 +1421,16 @@ private fun AMAlbumResource.hasAnimatedArtwork(): Boolean =
+         ?.preferredRendition()
+         ?.video != null
+ 
 +/** SimpMusic Fix: a TTML clock value ("3:49.387", "229.387s", "229387ms") in seconds. */
 +private fun fixTtmlSeconds(text: String): Double? {
 +    val s = text.trim()
@@ -129,6 +125,10 @@ index 8f96c36..bcd2ea3 100644
 +    for (part in s.split(':')) total = total * 60 + (part.toDoubleOrNull() ?: return null)
 +    return total.takeIf { it > 0 }
 +}
++
+ /**
+  * Every album that has animated artwork ships all four renditions, but they are read defensively
+  * anyway. The tall cut is preferred because the canvas slot it lands in is a full-height backdrop,
 diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt
 index f62dd4c..8bcc58b 100644
 --- a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt
