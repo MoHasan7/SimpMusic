@@ -1,0 +1,185 @@
+diff --git a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
+index 8f96c36..bcd2ea3 100644
+--- a/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
++++ b/data/src/commonMain/kotlin/com/maxrave/data/repository/LyricsCanvasRepositoryImpl.kt
+@@ -543,7 +543,19 @@ internal class LyricsCanvasRepositoryImpl(
+                                 spotify
+                                     .getSpotifyLyrics(track.item?.data?.id ?: "", spotifyPersonalToken, spotifyClientToken)
+                                     .onSuccess {
+-                                        emit(Resource.Success<Lyrics>(it.toLyrics()))
++                                        val found = track.item?.data
++                                        emit(
++                                            Resource.Success<Lyrics>(
++                                                it.toLyrics().copy(
++                                                    matchedTrack =
++                                                        com.maxrave.domain.data.model.metadata.LyricsTrackInfo(
++                                                            title = found?.name,
++                                                            artist = found?.artists?.items?.mapNotNull { a -> a.profile?.name }?.joinToString(", "),
++                                                            durationSeconds = found?.duration?.totalMilliseconds?.let { ms -> ms / 1000.0 },
++                                                        ),
++                                                ),
++                                            ),
++                                        )
+                                     }.onFailure {
+                                         it.printStackTrace()
+                                         emit(Resource.Error<Lyrics>("Not found"))
+@@ -593,7 +605,23 @@ internal class LyricsCanvasRepositoryImpl(
+                 .onSuccess {
+                     // A search with no match must still answer: the caller falls back to the
+                     // offline cache only on an emitted error, and an empty flow skips it.
+-                    if (it != null) emit(Resource.Success<Lyrics>(it.toLyrics())) else emit(Resource.Error<Lyrics>("Not found"))
++                    if (it != null) {
++                        val (record, lyrics) = it
++                        emit(
++                            Resource.Success<Lyrics>(
++                                lyrics.toLyrics().copy(
++                                    matchedTrack =
++                                        com.maxrave.domain.data.model.metadata.LyricsTrackInfo(
++                                            title = record.trackName ?: record.name,
++                                            artist = record.artistName,
++                                            durationSeconds = record.duration.toDouble().takeIf { d -> d > 0 },
++                                        ),
++                                ),
++                            ),
++                        )
++                    } else {
++                        emit(Resource.Error<Lyrics>("Not found"))
++                    }
+                 }.onFailure {
+                     it.printStackTrace()
+                     emit(Resource.Error<Lyrics>("Not found"))
+@@ -636,7 +664,12 @@ internal class LyricsCanvasRepositoryImpl(
+                         emit(Resource.Error<Lyrics>("No BetterLyrics found"))
+                         return@onSuccess
+                     }
+-                    val lyrics = parseTtmlLyrics(ttml).toLyrics()
++                    // SimpMusic Fix: BetterLyrics names no song, only the length its file was timed to.
++                    val length = Regex("<body\\b[^>]*\\bdur=\"([^\"]+)\"").find(ttml)?.groupValues?.get(1)?.let(::fixTtmlSeconds)
++                    val lyrics =
++                        parseTtmlLyrics(ttml).toLyrics().copy(
++                            matchedTrack = com.maxrave.domain.data.model.metadata.LyricsTrackInfo(durationSeconds = length),
++                        )
+                     emit(Resource.Success(lyrics))
+                 }.onFailure {
+                     it.printStackTrace()
+@@ -653,7 +686,16 @@ internal class LyricsCanvasRepositoryImpl(
+         flow {
+             searchByName(source, LyricsSearch(title, artist, duration, exact = true))
+                 .onSuccess { found ->
+-                    val lyrics = found.firstOrNull()?.lyrics?.toLyrics()
++                    val first = found.firstOrNull()
++                    val lyrics =
++                        first?.lyrics?.toLyrics()?.copy(
++                            matchedTrack =
++                                com.maxrave.domain.data.model.metadata.LyricsTrackInfo(
++                                    title = first.title,
++                                    artist = first.artist,
++                                    durationSeconds = first.durationSeconds?.takeIf { it > 0 }?.toDouble(),
++                                ),
++                        )
+                     if (lyrics != null) emit(Resource.Success<Lyrics>(lyrics)) else emit(Resource.Error<Lyrics>("Not found"))
+                 }.onFailure {
+                     emit(Resource.Error<Lyrics>(it.message ?: "Not found"))
+@@ -684,7 +726,17 @@ internal class LyricsCanvasRepositoryImpl(
+             fun candidate(
+                 source: LyricsSource,
+                 lyrics: Lyrics?,
+-            ) = lyrics?.let { LyricsCandidate(source, title, artist, duration, it) }
++            ) = lyrics?.let {
++                // SimpMusic Fix: the song as the source names it, when it does.
++                val named = it.matchedTrack
++                LyricsCandidate(
++                    source,
++                    named?.title ?: title,
++                    named?.artist ?: artist,
++                    named?.durationSeconds?.toInt() ?: duration,
++                    it,
++                )
++            }
+ 
+             suspend fun ask(source: LyricsSource): List<LyricsCandidate> =
+                 when (source) {
+@@ -894,6 +946,12 @@ internal class LyricsCanvasRepositoryImpl(
+                                     id = result.id,
+                                     vote = result.vote,
+                                 ),
++                            matchedTrack =
++                                com.maxrave.domain.data.model.metadata.LyricsTrackInfo(
++                                    title = result.songTitle,
++                                    artist = result.artistName,
++                                    durationSeconds = result.durationSeconds.takeIf { it > 0 }?.toDouble(),
++                                ),
+                         )
+                     if (appLyrics == null) {
+                         Logger.w(simpMusicLyricsTag, "Failed to convert lyrics for videoId: $videoId")
+@@ -1370,4 +1428,14 @@ private fun AMAlbumResource.hasAnimatedArtwork(): Boolean =
+  */
+ private fun AMEditorialVideo.preferredRendition(): AMMotionVideo? =
+     listOfNotNull(motionDetailTall, motionTallVideo3x4, motionDetailSquare, motionSquareVideo1x1)
+-        .firstOrNull { it.video != null }
+\ No newline at end of file
++        .firstOrNull { it.video != null }
++
++/** SimpMusic Fix: a TTML clock value ("3:49.387", "229.387s", "229387ms") in seconds. */
++private fun fixTtmlSeconds(text: String): Double? {
++    val s = text.trim()
++    if (s.endsWith("ms")) return s.dropLast(2).toDoubleOrNull()?.div(1000.0)
++    if (s.endsWith("s") && ':' !in s) return s.dropLast(1).toDoubleOrNull()
++    var total = 0.0
++    for (part in s.split(':')) total = total * 60 + (part.toDoubleOrNull() ?: return null)
++    return total.takeIf { it > 0 }
++}
+diff --git a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt
+index f62dd4c..8bcc58b 100644
+--- a/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt
++++ b/domain/src/commonMain/kotlin/com/maxrave/domain/data/model/metadata/Lyrics.kt
+@@ -29,6 +29,19 @@ data class Lyrics(
+     val simpMusicLyrics: SimpMusicLyrics? = null,
+     /** The provider's id for these lyrics, or [lyricsContentId] for one that gives none; null for the user's own. */
+     val id: String? = null,
++    /**
++     * SimpMusic Fix: the song the source says these lyrics belong to (null = the source named none), so the
++     * app can check it against the song being played before showing them.
++     */
++    val matchedTrack: LyricsTrackInfo? = null,
++)
++
++/** SimpMusic Fix: a source's own name for the song it found; any part may be unknown. */
++@Serializable
++data class LyricsTrackInfo(
++    val title: String? = null,
++    val artist: String? = null,
++    val durationSeconds: Double? = null,
+ )
+ 
+ /** The id of lyrics whose provider gives none: their timing and text, so a changed copy gets a new id. */
+diff --git a/service/lyricsService/src/commonMain/kotlin/org/simpmusic/lyrics/SimpMusicLyricsClient.kt b/service/lyricsService/src/commonMain/kotlin/org/simpmusic/lyrics/SimpMusicLyricsClient.kt
+index 7002c2e..e723425 100644
+--- a/service/lyricsService/src/commonMain/kotlin/org/simpmusic/lyrics/SimpMusicLyricsClient.kt
++++ b/service/lyricsService/src/commonMain/kotlin/org/simpmusic/lyrics/SimpMusicLyricsClient.kt
+@@ -183,7 +183,8 @@ class SimpMusicLyricsClient {
+                     q_artist = q_artist,
+                 ).body<List<LrclibObject>>()
+         val lrclibObject = selectLrclibLyricsRecord(rs, duration, q_track, q_artist)
+-        lrclibObject?.let { record -> parseLrclibLyrics(record)?.copy(id = record.id.toString()) }
++        // SimpMusic Fix: the record comes back too, so the app can check which song it is.
++        lrclibObject?.let { record -> parseLrclibLyrics(record)?.copy(id = record.id.toString())?.let { record to it } }
+     }
+ 
+     suspend fun searchBetterLyrics(
+@@ -383,5 +384,14 @@ internal fun selectLrclibLyricsRecord(
+                         ) > 0f
+                 )
+         }
+-    return candidates.firstOrNull { it.hasWordSync } ?: candidates.firstOrNull()
++    // SimpMusic Fix: the closest name first (an exact title before a merely similar one), then word sync.
++    val best =
++        candidates.groupBy {
++            if (title.isNullOrBlank()) {
++                1f
++            } else {
++                trackMatchScore(title, artists, it.trackName ?: it.name, it.artistName?.split(',', '&')?.map { a -> a.trim() }.orEmpty())
++            }
++        }.maxByOrNull { it.key }?.value.orEmpty()
++    return best.firstOrNull { it.hasWordSync } ?: best.firstOrNull()
+ }

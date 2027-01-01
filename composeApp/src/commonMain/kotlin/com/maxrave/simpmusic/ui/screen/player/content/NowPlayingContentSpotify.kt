@@ -109,6 +109,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.style.TextAlign
@@ -1030,6 +1031,17 @@ fun NowPlayingContentSpotify(
                             }
 
                             // Info Layout
+                            // SimpMusic Fix: the compact toolbar also shows while the big title is under the
+                            // transparent status bar (before, it waited for the slider to leave the screen, so
+                            // the clock was drawn over the title in between).
+                            var fixSliderHidden by remember { mutableStateOf(false) }
+                            var fixTitleUnderBar by remember { mutableStateOf(false) }
+                            val fixBarBottomPx = WindowInsets.statusBars.getTop(localDensity)
+                            LaunchedEffect(fixSliderHidden, fixTitleUnderBar, state.isExpanded) {
+                                actions.onToolbarVisibilityChange(
+                                    (fixSliderHidden || fixTitleUnderBar) && state.isExpanded && state.mainScrollState.value > 0,
+                                )
+                            }
                             Box {
                                 Column(
                                     Modifier
@@ -1044,10 +1056,16 @@ fun NowPlayingContentSpotify(
                                                 }
                                         },
                                 ) {
-                                    NowPlayingTrackInfoRow(
-                                        state = state,
-                                        actions = actions,
-                                    )
+                                    Box(
+                                        Modifier.onGloballyPositioned { coords ->
+                                            fixTitleUnderBar = fixBarBottomPx > 0 && coords.positionInWindow().y < fixBarBottomPx
+                                        },
+                                    ) {
+                                        NowPlayingTrackInfoRow(
+                                            state = state,
+                                            actions = actions,
+                                        )
+                                    }
                                     // SimpMusic Fix: on a live stream, the song identified in it (and its history);
                                     // otherwise the song's genres as coloured hashtags.
                                     val fixLiveIds by com.maxrave.domain.data.player.LiveStreamRegistry.liveVideoIds.collectAsState()
@@ -1073,9 +1091,7 @@ fun NowPlayingContentSpotify(
                                             state = state,
                                             actions = actions,
                                             sliderModifier =
-                                                Modifier.isElementVisible {
-                                                    actions.onToolbarVisibilityChange(!it && state.isExpanded && state.mainScrollState.value > 0)
-                                                },
+                                                Modifier.isElementVisible { fixSliderHidden = !it },
                                         )
                                     } else {
                                         Spacer(Modifier.height(16.dp))

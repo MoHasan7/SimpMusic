@@ -17,6 +17,7 @@ package com.maxrave.simpmusic.fix.lyrics
 import com.maxrave.domain.data.model.lyrics.LyricsSource
 import com.maxrave.domain.data.model.metadata.Line
 import com.maxrave.domain.data.model.metadata.Lyrics
+import com.maxrave.domain.data.model.metadata.LyricsTrackInfo
 import com.maxrave.domain.utils.FixLyricsHook
 import com.maxrave.ktorext.getEngine
 import com.maxrave.logger.Logger
@@ -39,6 +40,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
@@ -180,6 +182,9 @@ object FixLyricsSources {
 
     private fun JsonObject.long(key: String): Long? = (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.longOrNull
 
+    private fun JsonObject.double(key: String): Double? =
+        (this[key] as? kotlinx.serialization.json.JsonPrimitive)?.let { it.doubleOrNull ?: it.contentOrNull?.toDoubleOrNull() }
+
     // ---- LyricsPlus ---------------------------------------------------------------
 
     private val clock = TimeSource.Monotonic.markNow()
@@ -256,6 +261,8 @@ object FixLyricsSources {
         val root = json.parseToJsonElement(body).jsonObject
         val raw = (root["lyrics"] as? JsonArray).orEmpty().mapNotNull { it.obj() }
         if (raw.isEmpty()) return null
+        val matched = lyricsPlusTrack(root)
+        Logger.i(LYRICS_TAG, "lyrics_plus answered with \"${matched?.title}\" - ${matched?.artist} (${matched?.durationSeconds ?: "?"} s)")
         val type = root.str("type").orEmpty()
         val wordType = type.equals("Word", true) || type.equals("Syllable", true)
         val lines = ArrayList<Line>()
@@ -306,7 +313,27 @@ object FixLyricsSources {
         return Lyrics(
             lines = fixed,
             syncType = if (anyWords) "RICH_SYNCED" else if (synced) "LINE_SYNCED" else "UNSYNCED",
+            matchedTrack = matched,
         )
+    }
+
+    /**
+     * The song LyricsPlus picked, as it names it. It searches by itself and answers with its best guess:
+     * "Qué es" (Laura Pausini) came back as "Que historia es?" (251.9 s, via lrc.red), so the app checks
+     * this against the song being played (LyricsMatch). processingTime.selectedSongMetadata has the
+     * song's length; metadata.totalDuration is where the lyrics end, not the song's length, so it is not used.
+     */
+    private fun lyricsPlusTrack(root: JsonObject): LyricsTrackInfo? {
+        val meta = root["metadata"].obj()
+        val selected = root["processingTime"].obj()?.get("selectedSongMetadata").obj()
+        val title = selected?.str("title") ?: meta?.str("title")
+        val artist = selected?.str("artist") ?: meta?.str("artist")
+        val length =
+            selected?.double("duration")
+                ?: meta?.double("durationMs")?.div(1000.0)
+                ?: meta?.double("duration")
+        if (title == null && artist == null && length == null) return null
+        return LyricsTrackInfo(title = title, artist = artist, durationSeconds = length?.takeIf { it > 0 })
     }
 
     // ---- lossless.wtf (TTML) ------------------------------------------------------------
@@ -342,14 +369,20 @@ object FixLyricsSources {
                 .orEmpty()
                 .mapNotNull { it.obj() }
                 .filter { it.str("lyricsUrl")?.startsWith("http") == true }
+        fun name(r: JsonObject) = r.str("track_name") ?: r.str("trackName") ?: r.str("title") ?: r.str("name")
+        fun who(r: JsonObject) = r.str("artist_name") ?: r.str("artistName") ?: r.str("artist")
+        // The song itself first (LyricsMatch tier), then word timing, then the closest length.
         val pick =
             results.minByOrNull { r ->
+                val tier = LyricsMatch.judge(title, listOf(artist), durationSeconds, name(r), who(r), r.double("duration")).tier.ordinal
                 val byWord = if (r.str("timing_type") == "word") 0 else 1
-                val drift = if (durationSeconds != null && durationSeconds > 0) abs((r.long("duration") ?: 0L) - durationSeconds) else 0L
-                byWord * 1_000_000L + drift
+                val drift = if (durationSeconds != null && durationSeconds > 0) abs((r.double("duration") ?: 0.0) - durationSeconds).toLong() else 0L
+                tier * 100_000_000L + byWord * 1_000_000L + drift
             } ?: return null
         val ttml = losslessGet(pick.str("lyricsUrl")!!) ?: return null
-        return Ttml.parse(ttml)
+        return Ttml.parse(ttml)?.copy(
+            matchedTrack = LyricsTrackInfo(title = name(pick), artist = who(pick), durationSeconds = pick.double("duration")?.takeIf { it > 0 }),
+        )
     }
 
     // ---- lyrics.ovh -------------------------------------------------------------------------
@@ -377,7 +410,8 @@ object FixLyricsSources {
                 .dropWhile { it.isEmpty() || it.startsWith("Paroles de la chanson", true) }
                 .map { Line(endTimeMs = "0", startTimeMs = "0", syllables = emptyList(), words = it) }
         if (lines.count { it.words.isNotEmpty() } < 2) return null
-        return Lyrics(lines = lines, syncType = "UNSYNCED")
+        // lyrics.ovh looks up exactly /artist/title and gives no length: the song is the one asked for.
+        return Lyrics(lines = lines, syncType = "UNSYNCED", matchedTrack = LyricsTrackInfo(title = t, artist = a))
     }
 
     /** A small reader for the TTML Apple Music ships: <p begin end> lines of <span begin end> words. */

@@ -57,6 +57,7 @@ import com.maxrave.domain.data.model.canvas.CanvasResult
 import com.maxrave.domain.data.model.download.DownloadProgress
 import com.maxrave.domain.data.model.intent.GenericIntent
 import com.maxrave.domain.data.model.metadata.Lyrics
+import com.maxrave.domain.data.model.metadata.lyricsContentId
 import com.maxrave.domain.data.model.promo.Promo
 import com.maxrave.domain.data.model.streams.TimeLine
 import com.maxrave.domain.data.model.update.UpdateData
@@ -2248,15 +2249,41 @@ class SharedViewModel(
                             ?.isVideo() == true
                 val transcript = if (transcriptFirst) askForLyrics(LyricsSource.YOUTUBE, song, artist, duration) else null
                 var best: SourceLyrics? = transcript
+                // SimpMusic Fix: every answer is checked against this song (LyricsMatch). Only a strict match
+                // (same title, one of the artists, length within 3 s) is used on the way through the list;
+                // the rest are held, and used only when no source at all had a strict match.
+                val trackArtists =
+                    song.artistName
+                        .orEmpty()
+                        .filter { it.isNotBlank() && !it.contains("Various Artists") }
+                        .ifEmpty { listOf(artist) }
+                val held = ArrayList<HeldLyrics>()
+                val rejected = HashSet<String>()
                 // Counted from here, so a video without a transcript leaves the list the time it always had.
                 val started = TimeSource.Monotonic.markNow()
-                for (setting in dataStoreManager.lyricsSources.first()) {
+                for ((order, setting) in dataStoreManager.lyricsSources.first().withIndex()) {
                     // A transcript settles a video's lyrics, and a video without one is not asked again.
                     if (transcript != null) break
                     if (transcriptFirst && setting.source == LyricsSource.YOUTUBE) continue
                     if (!setting.enabled) continue
                     if (started.elapsedNow() > LYRICS_FETCH_LIMIT) break
                     val found = askForLyrics(setting.source, song, artist, duration) ?: continue
+                    val verdict = judgeLyrics(setting.source, found, song.title, trackArtists, duration)
+                    Logger.i(
+                        com.maxrave.simpmusic.fix.lyrics.LYRICS_TAG,
+                        "match ${setting.source.id} for ${song.videoId}: ${verdict.tier} - ${verdict.reason}",
+                    )
+                    when (verdict.tier) {
+                        com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Tier.STRICT -> Unit
+                        com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Tier.REJECT -> {
+                            rejected += lyricsContentId(found.lyrics.lines)
+                            continue
+                        }
+                        else -> {
+                            held += HeldLyrics(found, verdict, order, setting.source)
+                            continue
+                        }
+                    }
                     if (best != null && found.syncRank <= best.syncRank) continue
                     best = found
                     // SimpMusic Fix: plain (unsynced) lyrics never end the search: they are shown
@@ -2265,6 +2292,33 @@ class SharedViewModel(
                     updateLyrics(videoId, duration, found.lyrics, false, found.provider, contribute = false)
                 }
                 if (best == null) {
+                    // No strict match anywhere: a strict one whose source gave no length, then the closest
+                    // candidate under 5 % of the length (earliest source on a tie), else no lyrics.
+                    val timed: (HeldLyrics) -> Int = { h -> if (preferWordSynced) h.found.syncRank else minOf(h.found.syncRank, 1) }
+                    val noLength =
+                        held
+                            .filter { it.verdict.tier == com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Tier.STRICT_NO_DURATION }
+                            .maxByOrNull(timed)
+                    val pick = noLength ?: com.maxrave.simpmusic.fix.lyrics.LyricsMatch.bestFallback(held, { it.verdict }, { it.order })
+                    if (pick != null) {
+                        Logger.i(
+                            com.maxrave.simpmusic.fix.lyrics.LYRICS_TAG,
+                            "no strict match for ${song.videoId}: using ${pick.source.id} (${pick.verdict.tier}, ${pick.verdict.reason})",
+                        )
+                        best = pick.found
+                    }
+                }
+                if (best == null) {
+                    // Lyrics saved earlier that a source answered again and the check turned down (the wrong
+                    // song, saved before this check existed) are deleted rather than shown from the cache.
+                    if (saved != null && saved.pickedFrom == null && lyricsContentId(saved.lines) in rejected) {
+                        Logger.i(com.maxrave.simpmusic.fix.lyrics.LYRICS_TAG, "saved lyrics of ${song.videoId} failed the match check: deleted")
+                        lyricsCanvasRepository.deleteLyrics(videoId, emptyList())
+                        if (_nowPlayingState.value?.songEntity?.videoId == videoId) {
+                            _nowPlayingScreenData.update { it.copy(lyricsData = null, lyricsNotFound = true) }
+                        }
+                        return@launch
+                    }
                     showSavedLyrics(videoId, duration)
                     return@launch
                 }
@@ -2359,6 +2413,44 @@ class SharedViewModel(
 
             else -> lyricsCanvasRepository.getLyricsFrom(source, song.title, artist, duration)
         }
+
+    /** SimpMusic Fix: an answer that was no strict match, kept in case no source has one. */
+    private class HeldLyrics(
+        val found: SourceLyrics,
+        val verdict: com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Verdict,
+        val order: Int,
+        val source: LyricsSource,
+    )
+
+    /**
+     * SimpMusic Fix: whether [found] belongs to this song. YouTube's transcript is the video's own, so it always
+     * does; every other source is judged by the song it says it found.
+     */
+    private fun judgeLyrics(
+        source: LyricsSource,
+        found: SourceLyrics,
+        title: String,
+        artists: List<String>,
+        duration: Int,
+    ): com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Verdict {
+        if (source == LyricsSource.YOUTUBE) {
+            return com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Verdict(
+                com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Tier.STRICT,
+                1f,
+                null,
+                "the video's own transcript",
+            )
+        }
+        val named = found.lyrics.matchedTrack
+        return com.maxrave.simpmusic.fix.lyrics.LyricsMatch.judge(
+            title,
+            artists,
+            duration.takeIf { it > 0 },
+            named?.title,
+            named?.artist,
+            named?.durationSeconds,
+        )
+    }
 
     private class SourceLyrics(
         val lyrics: Lyrics,

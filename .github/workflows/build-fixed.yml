@@ -154,6 +154,17 @@ jobs:
             fix/ci/RecognizeMatchCheck.kt -include-runtime -d match-check.jar
           java -jar match-check.jar ytm.tsv
 
+      - name: Check the lyrics matcher (strict title+artist+length, <5 % fallback, the "Qué es" case)
+        run: |
+          curl -s -m 25 -G "https://lyricsplus.binimum.org/v2/lyrics/get" \
+            --data-urlencode "title=Qué es" --data-urlencode "artist=Laura Pausini" --data-urlencode "duration=201" \
+            --data-urlencode "source=apple,lyricsplus,musixmatch-word,musixmatch,spotify,qq,deezer" \
+            -H "User-Agent: Lyricify-Android/2.0 (Android; Cloud-Music-Sync)" -H "X-Client-Package: Lyricify-Android" \
+            -o lp-que-es.json || { echo "::warning::LyricsPlus probe failed; live check skipped"; : > lp-que-es.json; }
+          kc/kotlinc/bin/kotlinc composeApp/src/commonMain/kotlin/com/maxrave/simpmusic/fix/lyrics/LyricsMatch.kt \
+            fix/ci/LyricsMatchCheck.kt -include-runtime -d lyrics-match-check.jar
+          java -jar lyrics-match-check.jar lp-que-es.json
+
       - name: Check the likes sync (parser on saved + live signed-out responses, decisions) and continuity messages
         run: |
           python3 fix/ci/likes_probe.py likes-live || true

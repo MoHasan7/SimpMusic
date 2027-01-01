@@ -42,6 +42,7 @@ object StreamLyrics {
         val repo = koin.get<LyricsCanvasRepository>()
         val dataStore = koin.get<DataStoreManager>()
         var best: Found? = null
+        val near = ArrayList<Triple<Found, com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Verdict, Int>>()
         val order = dataStore.lyricsSources.first()
         for (setting in order) {
             if (!setting.enabled) continue
@@ -84,10 +85,31 @@ object StreamLyrics {
                     (lyrics?.let { "${it.lines?.size} lines, ${it.syncType}" } ?: "nothing"),
             )
             lyrics ?: continue
+            // SimpMusic Fix: the same check as the player's lyrics (LyricsMatch): strict matches are used
+            // as before, a near one (< 5 % of the length) only when no source had a strict one.
+            val named = lyrics.matchedTrack
+            val verdict =
+                com.maxrave.simpmusic.fix.lyrics.LyricsMatch.judge(
+                    title,
+                    listOf(artist),
+                    durationSec,
+                    named?.title,
+                    named?.artist,
+                    named?.durationSeconds,
+                )
+            Logger.i(RECOGNIZE_TAG, "lyrics ${source.id} match: ${verdict.tier} - ${verdict.reason}")
+            when (verdict.tier) {
+                com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Tier.REJECT -> continue
+                com.maxrave.simpmusic.fix.lyrics.LyricsMatch.Tier.FALLBACK -> {
+                    near += Triple(Found(lyrics, source.id), verdict, near.size)
+                    continue
+                }
+                else -> Unit
+            }
             val found = Found(lyrics, source.id)
             if (best == null || (found.synced && !best.synced)) best = found
             if (found.synced) break
         }
-        return best
+        return best ?: com.maxrave.simpmusic.fix.lyrics.LyricsMatch.bestFallback(near, { it.second }, { it.third })?.first
     }
 }
